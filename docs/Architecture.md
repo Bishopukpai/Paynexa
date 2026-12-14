@@ -1,39 +1,60 @@
 # Paynexa — System Architecture & Data Flow
 
 ## Overview
-Paynexa facilitates recurring cryptocurrency subscriptions by pairing an off-chain billing, reminder, and webhook engine (`paynexa`) with an on-chain non-custodial split-payment router (`PaynexaGateway.sol`).
+**Paynexa** is a non-custodial Web3 subscription payment gateway built on **Next.js 16 (App Router)**, **Base (Mainnet & Sepolia)**, **MongoDB (Mongoose)**, and **Solidity (`^0.8.20`)**. It enables SaaS businesses to accept recurring **USDT** payments with automated 1.5% protocol fee splitting, affiliate attribution, email renewal alerts, and webhook notifications.
 
 ## System Architecture Diagram
 
 ```mermaid
 flowchart TD
-    subgraph Client_Layer ["1. Client & Auth Layer (Next.js + Privy)"]
-        M["Merchant Dashboard"] -->|Privy Auth / WalletConnect| API["Backend API & Billing Engine"]
-        S["Subscriber Checkout Page"] -->|1. Approve ERC-20 Allowance| SC["PaynexaGateway.sol"]
-        S -->|"2. Call payMerchant(_token, _merchant, _amount)"| SC
+    subgraph Client_Layer ["1. Client, Auth & Analytics (Next.js 16 + React 19)"]
+        M["Merchant Dashboard (Privy + NextAuth Google/Credentials)"]
+        S["Checkout Page (/checkout/[id] - RainbowKit + Wagmi/Viem)"]
+        PH["PostHog Analytics & Sentry Monitoring"]
+        M -.-> PH
+        S -.-> PH
     end
 
-    subgraph OnChain_Layer ["2. Blockchain Layer (EVM Testnet / Mainnet)"]
-        SC -->|Route 98.5% Merchant Share| MW["Merchant Wallet"]
-        SC -->|Route 1.5% Protocol Fee| PW["Platform Treasury Wallet"]
-        SC -->|"Emit PaymentProcessed(customer, merchant, totalAmount, fee)"| IDX["On-Chain Event Listener / Indexer"]
+    subgraph OnChain_Layer ["2. Base Blockchain Layer (Base Mainnet / Base Sepolia)"]
+        S -->|"1. USDT.approve(GATEWAY_ADDRESS, amount)"| USDT["ERC-20 Token (USDT)"]
+        S -->|"2. payMerchant(_token, _merchant, _amount)"| SC["PaynexaGateway.sol"]
+        SC -->|"98.5% Merchant Share"| MW["Merchant Wallet (businessAddress)"]
+        SC -->|"1.5% Protocol Fee (FEE_PERCENT = 15)"| PW["Platform Treasury (platformWallet)"]
+        SC -.->|"Emit PaymentProcessed(customer, merchant, totalAmount, fee)"| EVT["On-Chain Event Log"]
     end
 
-    subgraph Core_Backend ["3. Backend, Database & Webhook Engine"]
-        API <-->|Read/Write Plans, Subscribers, Logs| DB[("Database")]
-        IDX -->|Verify Tx Hash & PaymentProcessed Event| API
-        API -->|Update Subscription Status & Next Billing Date| DB
-        API -->|Trigger Event Payload| WH["Webhook Dispatcher"]
-        API -->|Trigger Renewal / Failure Notice| EM["Email Reminder Service"]
+    subgraph Backend_Layer ["3. Next.js API Routes & Cron Engine"]
+        M -->|"POST FormData (Plans + Logo)"| API_PLANS["/api/plans"]
+        M -->|"Auth & Referral Sync"| API_AUTH["/api/auth/[...nextauth] & /api/privy-sync"]
+        S -->|"GET ?id= & ?address="| API_PLANS
+        S -->|"POST { userAddress, userEmail, planId, transactionHash }"| API_SUBS["/api/subscriptions & /check"]
+        CRON["Cron Worker (CRON_SECRET_KEY)"] -->|"Scan Expiring (3d) & Expired Subs"| API_SUBS
     end
 
-    subgraph External_SaaS ["4. Merchant Infrastructure"]
-        WH -->|POST JSON + HMAC Signature| MS["Merchant SaaS Webhook Endpoint"]
+    subgraph Storage_External ["4. Persistence & External Services"]
+        API_PLANS -->|"Upload Plan Logos"| SUPA[("Supabase Storage")]
+        API_PLANS <-->|Read/Write| MONGO[("MongoDB (Business, Plan, Subscription, Affiliate)")]
+        API_AUTH <-->|Immutable Attribution Lock| MONGO
+        API_SUBS <-->|Verify & Activate| MONGO
+        CRON -->|"Send 3-Day Warning & Expiration Emails"| RESEND["Resend Email API"]
+        API_SUBS -->|"Dispatch Payment/Renewal Events"| WH["Merchant SaaS webhookUrl"]
     end
 ```
 
-## Core Component Responsibilities
-1. **Frontend & Onboarding (`paynexa`):** Built with TypeScript/React and Privy for external wallet connection (MetaMask, WalletConnect) and embedded wallet onboarding.
-2. **Smart Contract Gateway (`PaynexaGateway.sol`):** Executes `payMerchant(_token, _merchant, _amount)` to atomically split ERC-20 payments (98.5% to merchant, 1.5% to `platformWallet`) and emits `PaymentProcessed(customer, merchant, totalAmount, fee)` without taking custody of user funds.
-3. **Recurring Billing & Indexer:** Listens for `PaymentProcessed` events on-chain, verifies transaction receipts, updates subscriber billing cycles, and schedules renewal reminders.
-4. **Webhook & Notification Engine:** Dispatches real-time JSON events (`payment.succeeded`, `subscription.renewed`, `payment.failed`) to merchant webhook URLs and sends transactional emails to subscribers.
+## Core Architecture Layers (Codebase Mapping)
+
+1. **Authentication & Referral Attribution (`models/Business.ts`, `/api/privy-sync`, `/api/auth/[...nextauth]`):**
+   * Supports **Privy** (`@privy-io/react-auth`), **Google OAuth**, and **Credentials** (`bcryptjs`).
+   * Enforces an **Immutable Attribution Lock** (`attributionLocked`, `referredBy`, `referrerId`) linking merchants to `Business` or `Affiliate` referrers on signup.
+
+2. **Plan Management & Media Storage (`/api/plans`, `models/Plans.ts`, Supabase):**
+   * Merchants create `testnet` (Base Sepolia) or `production` (Base Mainnet) plans priced in `USDT` (`hourly`, `daily`, `monthly`, `yearly`) with a required `webhookUrl`.
+   * Plan logos are uploaded via `multipart/form-data` to **Supabase Storage**.
+
+3. **Non-Custodial Checkout & Split Settlement (`app/checkout/[id]`, `PaynexaGateway.sol`):**
+   * Uses **RainbowKit**, **Wagmi**, and **Viem** to verify the user's chain ID, switch networks if needed, check USDT `balanceOf`, execute `approve()`, and call `PaynexaGateway.payMerchant()`.
+   * `PaynexaGateway.sol` atomically transfers **98.5%** to `plan.businessAddress` and **1.5%** (`FEE_PERCENT = 15 / 1000`) to `platformWallet`, emitting `PaymentProcessed`.
+
+4. **Subscription Lifecycle, Cron & Notifications (`models/Subscription.ts`, Cron Route, Resend, Sentry):**
+   * Upon transaction confirmation, the frontend posts the unique `transactionHash` to `/api/subscriptions` to activate access.
+   * A bearer-protected **Cron Job** scans MongoDB for subscriptions expiring within 3 days (`reminderSent: false` to prevent spam) and already-expired accounts (`status: 'expired'`), dispatching HTML renewal emails via **Resend** and capturing exceptions in **Sentry**.
