@@ -8,27 +8,27 @@ Paynexa facilitates recurring cryptocurrency subscriptions by pairing an off-cha
 ```mermaid
 flowchart TD
     subgraph Client_Layer ["1. Client & Auth Layer (Next.js + Privy)"]
-        M[Merchant Dashboard] -->|Privy Auth / WalletConnect| API[Backend API & Billing Engine]
-        S[Subscriber Checkout Page] -->|1. Approve ERC-20 Allowance| SC[PaynexaGateway.sol]
-        S -->|2. Call payMerchant&#40;_token, _merchant, _amount&#41;| SC
+        M["Merchant Dashboard"] -->|Privy Auth / WalletConnect| API["Backend API & Billing Engine"]
+        S["Subscriber Checkout Page"] -->|1. Approve ERC-20 Allowance| SC["PaynexaGateway.sol"]
+        S -->|"2. Call payMerchant(_token, _merchant, _amount)"| SC
     end
 
     subgraph OnChain_Layer ["2. Blockchain Layer (EVM Testnet / Mainnet)"]
-        SC -->|Route 98.5% Merchant Share| MW[Merchant Wallet]
-        SC -->|Route 1.5% Protocol Fee| PW[Platform Treasury Wallet]
-        SC -->|Emit PaymentProcessed&#40;customer, merchant, totalAmount, fee&#41;| IDX[On-Chain Event Listener / Indexer]
+        SC -->|Route 98.5% Merchant Share| MW["Merchant Wallet"]
+        SC -->|Route 1.5% Protocol Fee| PW["Platform Treasury Wallet"]
+        SC -->|"Emit PaymentProcessed(customer, merchant, totalAmount, fee)"| IDX["On-Chain Event Listener / Indexer"]
     end
 
     subgraph Core_Backend ["3. Backend, Database & Webhook Engine"]
-        API <-->|Read/Write Plans, Subscribers, Logs| DB[(Database)]
+        API <-->|Read/Write Plans, Subscribers, Logs| DB[("Database")]
         IDX -->|Verify Tx Hash & PaymentProcessed Event| API
         API -->|Update Subscription Status & Next Billing Date| DB
-        API -->|Trigger Event Payload| WH[Webhook Dispatcher]
-        API -->|Trigger Renewal / Failure Notice| EM[Email Reminder Service]
+        API -->|Trigger Event Payload| WH["Webhook Dispatcher"]
+        API -->|Trigger Renewal / Failure Notice| EM["Email Reminder Service"]
     end
 
     subgraph External_SaaS ["4. Merchant Infrastructure"]
-        WH -->|POST JSON + HMAC Signature| MS[Merchant SaaS Webhook Endpoint]
+        WH -->|POST JSON + HMAC Signature| MS["Merchant SaaS Webhook Endpoint"]
     end
 ```
 
