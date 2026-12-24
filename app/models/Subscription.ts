@@ -1,15 +1,15 @@
-
 import mongoose, { Schema, Document, model, models } from 'mongoose';
 
 export interface ISubscription extends Document {
   userAddress: string;
   userEmail: string;
   planId: mongoose.Types.ObjectId;
-  transactionHash: string;
+  transactionHash?: string;
   currency: 'USDC' | 'USDT' | 'ETH';
   mode: 'testnet' | 'production';
   expiryDate: Date;
-  status: 'active' | 'expired' | 'cancelled';
+  status: 'active' | 'expired' | 'cancelled' | 'failed';
+  failureReason?: string | null;
   reminderSent: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -38,8 +38,11 @@ const SubscriptionSchema = new Schema<ISubscription>(
 
     transactionHash: {
       type: String,
-      required: true,
+      required: function (this: ISubscription) {
+        return this.status !== 'failed';
+      },
       unique: true,
+      sparse: true,
     },
 
     currency: {
@@ -64,9 +67,14 @@ const SubscriptionSchema = new Schema<ISubscription>(
 
     status: {
       type: String,
-      enum: ['active', 'expired', 'cancelled'],
+      enum: ['active', 'expired', 'cancelled', 'failed'],
       default: 'active',
       required: true,
+    },
+
+    failureReason: {
+      type: String,
+      default: null,
     },
 
     reminderSent: {

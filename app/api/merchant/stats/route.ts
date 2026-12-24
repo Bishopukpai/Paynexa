@@ -1,80 +1,135 @@
 import { NextResponse } from 'next/server';
 import dbConnect from '../../../lib/db';
 import Subscription from '../../../models/Subscription';
+import PaymentAttempt from '../../../models/PaymentAttempt';
 import Plan from '../../../models/Plans';
+
+function escapeRegex(input: string): string {
+  return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 export async function GET(req: Request) {
   try {
     await dbConnect();
-    
+
     const { searchParams } = new URL(req.url);
     const address = searchParams.get('address');
 
     if (!address) {
-      return NextResponse.json({ success: false, message: "Missing merchant address" }, { status: 400 });
+      return NextResponse.json(
+        { success: false, message: 'Missing merchant address' },
+        { status: 400 }
+      );
     }
 
-    // 🔽 FIX: Create a case-insensitive regular expression match object 🔽
-    const addressRegex = new RegExp(`^${address}$`, 'i');
+    const addressRegex = new RegExp(`^${escapeRegex(address.trim())}$`, 'i');
 
-    // 1. Fetch all subscription plans using the case-insensitive expression
-    const plans = await Plan.find({ businessAddress: addressRegex });
-    const planIds = plans.map(p => p._id);
+    // 1. Fetch all subscription plans for this merchant
+    const plans = await Plan.find({ businessAddress: addressRegex }).lean();
+    const planIds = plans.map((p: any) => p._id);
 
-    // If no plans exist for this address, return initial structures immediately
     if (planIds.length === 0) {
       return NextResponse.json({
         success: true,
         stats: { active: 0, inactive: 0, failed: 0, revenue: 0 },
         plans: [],
-        customers: []
+        customers: [],
       });
     }
 
-    // 2. Fetch all customer records belonging to those merchant plans
-    const customers = await Subscription.find({ planId: { $in: planIds } })
-      .populate('planId') 
-      .sort({ createdAt: -1 });
+    const now = new Date();
 
-    // 3. Count statuses cleanly
+    // 2. Transition overdue active subscriptions to 'expired' in MongoDB
+    await Subscription.updateMany(
+      {
+        planId: { $in: planIds },
+        status: 'active',
+        expiryDate: { $lte: now },
+      },
+      { $set: { status: 'expired' } }
+    );
+
+    // 3. Fetch subscriptions and recorded failed attempts
+    const [subscriptions, failedAttempts] = await Promise.all([
+      Subscription.find({ planId: { $in: planIds } })
+        .populate('planId')
+        .sort({ createdAt: -1 })
+        .lean(),
+      PaymentAttempt.find({ planId: { $in: planIds } })
+        .populate('planId')
+        .sort({ lastAttemptAt: -1, createdAt: -1 })
+        .lean(),
+    ]);
+
     let activeCount = 0;
     let inactiveCount = 0;
     let failedCount = 0;
     let totalRevenue = 0;
 
-    customers.forEach((sub: any) => {
-      if (sub.status === 'active') {
+    const normalizedSubscriptions = subscriptions.map((sub: any) => {
+      const isOverdue =
+        sub.status === 'active' &&
+        sub.expiryDate &&
+        new Date(sub.expiryDate).getTime() <= now.getTime();
+      const effectiveStatus = isOverdue ? 'expired' : sub.status;
+
+      if (effectiveStatus === 'active') {
         activeCount++;
-        
-        // Pull price safely from populated plan document
         const planPrice = sub.planId?.price ? Number(sub.planId.price) : 0;
-        
-        // Net revenue after 1.5% fee split
-        const netMerchantPrice = planPrice * 0.985; 
-        
-        totalRevenue += netMerchantPrice;
-      } else if (sub.status === 'expired' || sub.status === 'cancelled') {
+        totalRevenue += planPrice * 0.985;
+      } else if (effectiveStatus === 'expired' || effectiveStatus === 'cancelled') {
         inactiveCount++;
       } else {
-        failedCount++;
+        failedCount += 1;
       }
+
+      return {
+        ...sub,
+        status: effectiveStatus,
+      };
     });
 
-    // 4. Return exact structured payload format expected by your state hook
+    const normalizedAttempts = failedAttempts.map((attempt: any) => {
+      const count = Math.max(1, Number(attempt.attemptCount || 1));
+      failedCount += count;
+
+      return {
+        _id: attempt._id,
+        userAddress: attempt.userAddress,
+        userEmail: attempt.userEmail || '',
+        planId: attempt.planId,
+        transactionHash: attempt.transactionHash || null,
+        currency: attempt.currency,
+        mode: attempt.mode,
+        status: 'failed',
+        failureReason: attempt.failureReason,
+        attemptCount: count,
+        lastAttemptAt: attempt.lastAttemptAt || attempt.createdAt,
+        createdAt: attempt.lastAttemptAt || attempt.createdAt,
+      };
+    });
+
+    const customers = [...normalizedSubscriptions, ...normalizedAttempts].sort(
+      (a: any, b: any) =>
+        new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+    );
+
     return NextResponse.json({
       success: true,
       stats: {
         active: activeCount,
         inactive: inactiveCount,
         failed: failedCount,
-        revenue: totalRevenue 
+        revenue: totalRevenue,
       },
-      plans: plans,
-      customers: customers
+      plans,
+      customers,
     });
-
   } catch (error: any) {
-    console.error("STATS_API_ERROR:", error.message);
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    console.error('STATS_API_ERROR:', error.message);
+    return NextResponse.json(
+      { success: false, error: error.message },
+      { status: 500 }
+    );
   }
 }

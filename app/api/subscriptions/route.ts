@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import dbConnect from '../../lib/db';
 import Subscription from '../../models/Subscription';
+import PaymentAttempt from '../../models/PaymentAttempt';
 import Plan from '../../models/Plans';
 import { resend } from '../../lib/resend';
 
@@ -10,33 +11,108 @@ export async function POST(req: Request) {
   try {
     await dbConnect();
 
-    // 1. Parse Request Body (Including 'mode' to distinguish test vs live)
-    const { userAddress, userEmail, planId, transactionHash, currency, mode } = await req.json();
+    const body = await req.json();
+    const {
+      userAddress,
+      userEmail,
+      planId,
+      transactionHash,
+      currency,
+      mode,
+      status,
+      failureReason,
+    } = body ?? {};
 
-    // 2. Validation
-    if (!userAddress || !userEmail || !planId || !transactionHash) {
+    if (!userAddress || !planId) {
       return NextResponse.json(
-        { error: "Missing required fields (Address, Email, Plan, or Hash)." },
+        { error: 'Missing required fields (Address or Plan).' },
         { status: 400 }
       );
     }
 
-    // 3. Fetch Plan to calculate Expiry and get Merchant details
     const plan = await Plan.findById(planId);
     if (!plan) {
-      return NextResponse.json({ error: "Plan not found." }, { status: 404 });
+      return NextResponse.json({ error: 'Plan not found.' }, { status: 404 });
     }
 
-    const rawCurrency = String(currency || plan.currency || 'USDT').trim().toUpperCase();
+    const rawCurrency = String(currency || plan.currency || 'USDT')
+      .trim()
+      .toUpperCase();
     const resolvedCurrency = ALLOWED_CURRENCIES.includes(
       rawCurrency as (typeof ALLOWED_CURRENCIES)[number]
     )
-      ? rawCurrency
+      ? (rawCurrency as (typeof ALLOWED_CURRENCIES)[number])
       : 'USDT';
 
-    // 4. Calculate Expiry Date based on Plan Interval
+    const resolvedMode: 'testnet' | 'production' =
+      mode === 'production' || mode === 'testnet'
+        ? mode
+        : plan.mode === 'production'
+          ? 'production'
+          : 'testnet';
+
+    const normalizedAddress = String(userAddress).toLowerCase().trim();
+    const normalizedEmail = userEmail ? String(userEmail).toLowerCase().trim() : '';
+
+    // Record failed checkout attempts in PaymentAttempt without breaking active subscriptions
+    if (status === 'failed') {
+      const reason =
+        typeof failureReason === 'string' && failureReason.trim()
+          ? failureReason.trim().slice(0, 500)
+          : 'Checkout transaction failed or was rejected.';
+
+      const existingAttempt = await PaymentAttempt.findOne({
+        planId,
+        userAddress: normalizedAddress,
+        failureReason: reason,
+      }).sort({ createdAt: -1 });
+
+      const attempt = existingAttempt
+        ? await PaymentAttempt.findByIdAndUpdate(
+            existingAttempt._id,
+            {
+              $inc: { attemptCount: 1 },
+              $set: {
+                userEmail: normalizedEmail || existingAttempt.userEmail,
+                transactionHash: transactionHash || existingAttempt.transactionHash,
+                lastAttemptAt: new Date(),
+              },
+            },
+            { new: true }
+          )
+        : await PaymentAttempt.create({
+            userAddress: normalizedAddress,
+            userEmail: normalizedEmail,
+            planId,
+            transactionHash: transactionHash || null,
+            currency: resolvedCurrency,
+            mode: resolvedMode,
+            status: 'failed',
+            failureReason: reason,
+            attemptCount: 1,
+            lastAttemptAt: new Date(),
+          });
+
+      return NextResponse.json(
+        {
+          success: true,
+          message: 'Failed payment attempt recorded.',
+          data: attempt,
+        },
+        { status: 201 }
+      );
+    }
+
+    if (!userEmail || !transactionHash) {
+      return NextResponse.json(
+        { error: 'Missing required fields (Address, Email, Plan, or Hash).' },
+        { status: 400 }
+      );
+    }
+
+    // Calculate Expiry Date based on Plan Interval
     const expiryDate = new Date();
-    const interval = plan.interval.toLowerCase();
+    const interval = String(plan.interval || 'monthly').toLowerCase();
 
     if (interval === 'hourly') {
       expiryDate.setMinutes(expiryDate.getMinutes() + 1); // 1-minute test expiry
@@ -50,76 +126,73 @@ export async function POST(req: Request) {
       expiryDate.setDate(expiryDate.getDate() + 30);
     }
 
-    // 5. Create the subscription in the DB
     const newSubscription = await Subscription.create({
-      userAddress: userAddress.toLowerCase(),
-      userEmail: userEmail.toLowerCase(),
+      userAddress: normalizedAddress,
+      userEmail: normalizedEmail,
       planId,
-      transactionHash,
+      transactionHash: String(transactionHash).trim(),
       currency: resolvedCurrency,
       expiryDate,
       status: 'active',
-      mode: mode || plan.mode || 'production'
+      mode: resolvedMode,
     });
 
-    // 6. TRIGGER THE WEBHOOK
-    const saasWebhookUrl = plan.webhookUrl || process.env.NEXT_PUBLIC_DEFAULT_SAAS_WEBHOOK;
+    // Trigger Merchant Webhook
+    const saasWebhookUrl =
+      plan.webhookUrl || process.env.NEXT_PUBLIC_DEFAULT_SAAS_WEBHOOK;
 
     if (saasWebhookUrl) {
       try {
-        // Fire-and-forget payload structure
-        fetch(saasWebhookUrl, {
+        await fetch(saasWebhookUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'X-Paynexa-Event': 'subscription.activated'
+            'X-Paynexa-Event': 'subscription.activated',
           },
           body: JSON.stringify({
             event: 'subscription.activated',
-            mode: mode || plan.mode || 'production', // Critical parameter for merchants
+            mode: resolvedMode,
             data: {
-              userAddress: userAddress.toLowerCase(),
-              userEmail: userEmail.toLowerCase(),
-              planId: planId,
+              userAddress: normalizedAddress,
+              userEmail: normalizedEmail,
+              planId,
               amount: plan.price,
               currency: resolvedCurrency,
-              expiryDate: expiryDate,
-              transactionHash: transactionHash
-            }
+              expiryDate,
+              transactionHash,
+            },
           }),
         });
         console.log(`📡 Webhook signaled to merchant at ${saasWebhookUrl}`);
       } catch (webhookErr) {
-        console.error("📡 Webhook delivery failed:", webhookErr);
+        console.error('📡 Webhook delivery failed:', webhookErr);
       }
     }
 
-    // 7. TRIGGER THE CONFIRMATION EMAIL (Resend Engine with Custom Branding)
+    // Trigger Confirmation Email
     try {
-      const environmentTag = (mode || plan.mode) === 'test' ? '[TEST MODE] ' : '';
-      const currentMode = mode || plan.mode || 'production';
+      const environmentTag = resolvedMode === 'testnet' ? '[TEST MODE] ' : '';
 
       await resend.emails.send({
-        from: 'Paynexa <onboarding@resend.dev>', // Replace with your custom domain once verified on Resend
-        to: userEmail.toLowerCase(),
+        from: 'Paynexa <onboarding@resend.dev>',
+        to: normalizedEmail,
         subject: `${environmentTag}Payment Confirmed - Your Subscription is Active!`,
         html: `
           <div style="font-family: sans-serif; padding: 24px; border: 1px solid #e2e8f0; border-radius: 16px; max-width: 600px; margin: 0 auto;">
-
             <div style="text-align: center; margin-bottom: 24px;">
-              <span style="background: ${currentMode === 'test' ? '#fef3c7' : '#dbeafe'}; color: ${currentMode === 'test' ? '#92400e' : '#1e40af'}; font-size: 11px; font-weight: bold; padding: 4px 12px; border-radius: 9999px; text-transform: uppercase; tracking-wider: 0.5px;">
-                ${currentMode} Mode
+              <span style="background: ${resolvedMode === 'testnet' ? '#fef3c7' : '#dbeafe'}; color: ${resolvedMode === 'testnet' ? '#92400e' : '#1e40af'}; font-size: 11px; font-weight: bold; padding: 4px 12px; border-radius: 9999px; text-transform: uppercase; letter-spacing: 0.5px;">
+                ${resolvedMode} Mode
               </span>
             </div>
 
             <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
               <tr>
                 <td style="vertical-align: middle;">
-                  ${plan.logoUrl ? `
-                    <img src="${plan.logoUrl}" alt="${plan.title} Logo" style="max-height: 48px; max-width: 160px; object-fit: contain; border-radius: 8px;" />
-                  ` : `
-                    <h2 style="margin: 0; color: #0f172a; font-size: 20px; font-weight: 800;">${plan.title}</h2>
-                  `}
+                  ${
+                    plan.logoUrl
+                      ? `<img src="${plan.logoUrl}" alt="${plan.title} Logo" style="max-height: 48px; max-width: 160px; object-fit: contain; border-radius: 8px;" />`
+                      : `<h2 style="margin: 0; color: #0f172a; font-size: 20px; font-weight: 800;">${plan.title}</h2>`
+                  }
                 </td>
                 <td style="text-align: right; vertical-align: middle;">
                   <div style="display: inline-flex; align-items: center; gap: 4px; background: #f8fafc; padding: 6px 12px; border-radius: 8px; border: 1px solid #f1f5f9;">
@@ -151,26 +224,24 @@ export async function POST(req: Request) {
               This invoice is automated. Secured by Paynexa Cryptographic Payment Routing Infrastructure.
             </p>
           </div>
-        `
+        `,
       });
-      console.log("✅ Confirmation email sent to:", userEmail);
+      console.log('✅ Confirmation email sent to:', normalizedEmail);
     } catch (emailError) {
-      console.error("❌ Email failed to send:", emailError);
+      console.error('❌ Email failed to send:', emailError);
     }
 
-    // 8. Final Response
     return NextResponse.json({
       success: true,
-      message: "Subscription activated successfully",
-      data: newSubscription
+      message: 'Subscription activated successfully',
+      data: newSubscription,
     });
-
   } catch (error: any) {
-    console.error("Subscription POST Error:", error);
+    console.error('Subscription POST Error:', error);
 
-    if (error.code === 11000) {
+    if (error?.code === 11000) {
       return NextResponse.json(
-        { error: "This transaction has already been processed." },
+        { error: 'This transaction has already been processed.' },
         { status: 400 }
       );
     }

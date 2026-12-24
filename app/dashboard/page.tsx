@@ -1,5 +1,4 @@
 'use client'
-
 import { useSession, signOut } from 'next-auth/react'
 import { useAccount, useDisconnect } from 'wagmi'
 import { ConnectButton } from '@rainbow-me/rainbowkit'
@@ -33,10 +32,16 @@ interface PlanItem {
 }
 
 interface CustomerRow {
-  _id: string
+  id?: string
+  _id?: string
   userEmail: string
   userAddress: string
-  status: string
+  status: 'active' | 'expired' | 'cancelled' | 'failed' | string
+  expiryDate?: string | Date | null
+  failureReason?: string | null
+  attemptCount?: number
+  lastAttemptAt?: string | Date | null
+  transactionHash?: string | null
   planId?: {
     _id?: string
     title?: string
@@ -61,7 +66,6 @@ function KpiCard({
     amber: 'bg-amber-50 text-amber-800 border-amber-200/80',
     rose: 'bg-rose-50 text-rose-700 border-rose-200/80',
   }
-
   return (
     <div className="bg-white rounded-[1.75rem] border border-slate-200/80 p-6 shadow-sm">
       <div className="flex items-center justify-between gap-2">
@@ -79,6 +83,18 @@ function KpiCard({
       </p>
     </div>
   )
+}
+
+function resolveEffectiveStatus(sub: CustomerRow, nowMs: number): 'active' | 'expired' | 'cancelled' | 'failed' {
+  if (sub.status === 'failed') return 'failed'
+  if (sub.status === 'cancelled') return 'cancelled'
+  if (sub.status === 'expired') return 'expired'
+
+  const expiryMs = sub.expiryDate ? new Date(sub.expiryDate).getTime() : NaN
+  if (sub.status === 'active' && !Number.isNaN(expiryMs) && expiryMs <= nowMs) {
+    return 'expired'
+  }
+  return 'active'
 }
 
 export default function MerchantDashboard() {
@@ -178,7 +194,6 @@ export default function MerchantDashboard() {
         setLoading(false)
       }
     }
-
     if (status === 'authenticated') {
       fetchStats()
     }
@@ -227,37 +242,28 @@ export default function MerchantDashboard() {
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault()
     setModalError(null)
-
     if (!editName.trim()) {
       setModalError('Business name is required.')
       return
     }
-
     setIsSavingProfile(true)
-
     try {
       let finalImageUrl = currentAvatarUrl
-
       if (selectedFile) {
         const fileExtension = selectedFile.name.split('.').pop() || 'png'
         const customFilename = `merchant-${Date.now()}.${fileExtension}`
-
         const { error: uploadError } = await supabase.storage
           .from('avatars')
           .upload(customFilename, selectedFile, {
             cacheControl: '3600',
             upsert: true,
           })
-
         if (uploadError) throw uploadError
-
         const {
           data: { publicUrl },
         } = supabase.storage.from('avatars').getPublicUrl(customFilename)
-
         finalImageUrl = publicUrl
       }
-
       const res = await fetch('/api/merchant/update-profile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -267,16 +273,12 @@ export default function MerchantDashboard() {
         }),
       })
       const result = await res.json()
-
       if (!res.ok) throw new Error(result.error || 'Profile update failed.')
-
       const updatedImage = result.user?.image || finalImageUrl
       setCurrentAvatarUrl(updatedImage)
-
       await update({
         user: { name: editName.trim(), image: updatedImage },
       })
-
       setIsModalOpen(false)
       setSelectedFile(null)
       router.refresh()
@@ -306,12 +308,10 @@ export default function MerchantDashboard() {
   const handleSavePlan = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!planToEdit) return
-
     if (!address) {
       setEditPlanError('Connect your merchant wallet to verify plan ownership.')
       return
     }
-
     const parsedPrice = Number(editPrice)
     if (!editTitle.trim()) {
       setEditPlanError('Plan title is required.')
@@ -321,10 +321,8 @@ export default function MerchantDashboard() {
       setEditPlanError('Enter a valid price greater than 0.')
       return
     }
-
     setIsSavingPlan(true)
     setEditPlanError(null)
-
     try {
       const res = await fetch('/api/plans', {
         method: 'PUT',
@@ -340,22 +338,21 @@ export default function MerchantDashboard() {
         }),
       })
       const json = await res.json()
-
       if (!res.ok || !json.success) {
         throw new Error(json.message || json.error || 'Failed to update plan.')
       }
-
-      const updated: PlanItem = json.data || {
+      const updated: PlanItem = {
         ...planToEdit,
         title: editTitle.trim(),
         price: parsedPrice,
-        webhookUrl: editWebhookUrl.trim(),
-        active: editActive,
+        ...(json.data || {
+          webhookUrl: editWebhookUrl.trim(),
+          active: editActive,
+        }),
       }
-
       setData((prev) => ({
         ...prev,
-        plans: prev.plans.map((p) => (p._id === planToEdit._id ? { ...p, ...updated } : p)),
+        plans: prev.plans.map((p) => (p._id === planToEdit._id ? updated : p)),
       }))
       setPlanToEdit(null)
       showToast(`Saved changes to "${updated.title}".`, 'success')
@@ -384,27 +381,22 @@ export default function MerchantDashboard() {
       setDeleteError('Connect your merchant wallet to verify plan ownership.')
       return
     }
-
     const targetId = planToDelete._id
     const targetTitle = planToDelete.title
     setDeletingPlanId(targetId)
     setDeleteError(null)
-
     try {
       const query = new URLSearchParams({
         id: targetId,
         address: address.toLowerCase(),
       })
-
       const res = await fetch(`/api/plans?${query.toString()}`, {
         method: 'DELETE',
       })
       const json = await res.json()
-
       if (!res.ok || !json.success) {
         throw new Error(json.message || json.error || 'Failed to delete plan.')
       }
-
       setData((prev) => ({
         ...prev,
         plans: prev.plans.filter((p) => p._id !== targetId),
@@ -445,14 +437,20 @@ export default function MerchantDashboard() {
 
   const handleExportCsv = () => {
     if (!data.customers.length) return
-    const headers = ['Email', 'Wallet Address', 'Status', 'Plan', 'Net Amount (USDT)']
-    const rows = data.customers.map((sub) => [
-      sub.userEmail || '',
-      sub.userAddress || '',
-      sub.status || '',
-      sub.planId?.title || 'Unknown Plan',
-      (Number(sub.planId?.price || 0) * 0.985).toFixed(2),
-    ])
+    const nowMs = Date.now()
+    const headers = ['Email', 'Wallet Address', 'Status', 'Plan', 'Expiry Date', 'Failure Reason', 'Net Amount (USDT)']
+    const rows = data.customers.map((sub) => {
+      const effectiveStatus = resolveEffectiveStatus(sub, nowMs)
+      return [
+        sub.userEmail || '',
+        sub.userAddress || '',
+        effectiveStatus,
+        sub.planId?.title || 'Unknown Plan',
+        sub.expiryDate ? new Date(sub.expiryDate).toISOString() : '',
+        sub.failureReason || '',
+        (Number(sub.planId?.price || 0) * 0.985).toFixed(2),
+      ]
+    })
     const csv = [headers, ...rows]
       .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
       .join('\n')
@@ -464,13 +462,44 @@ export default function MerchantDashboard() {
     showToast('Exported customers CSV.', 'success')
   }
 
+  // Recompute active/expired/failed counts from expiryDate + failed attempts when customers exist
+  const computedStats = useMemo(() => {
+    if (!data.customers.length) {
+      return data.stats
+    }
+    const nowMs = Date.now()
+    let active = 0
+    let inactive = 0
+    let failed = 0
+    let revenue = 0
+
+    for (const sub of data.customers) {
+      const effectiveStatus = resolveEffectiveStatus(sub, nowMs)
+      if (effectiveStatus === 'active') {
+        active += 1
+        revenue += Number(sub.planId?.price || 0) * 0.985
+      } else if (effectiveStatus === 'failed') {
+        failed += 1 + Math.max(0, Number(sub.attemptCount || 1) - 1)
+      } else {
+        inactive += 1
+      }
+    }
+
+    return {
+      active,
+      inactive,
+      failed: Math.max(failed, Number(data.stats?.failed || 0)),
+      revenue,
+    }
+  }, [data.customers, data.stats])
+
   const statusPieData = useMemo(
     () => [
-      { name: 'Active', value: data.stats.active, color: '#10b981' },
-      { name: 'Inactive', value: data.stats.inactive, color: '#f59e0b' },
-      { name: 'Failed', value: data.stats.failed, color: '#f43f5e' },
+      { name: 'Active', value: computedStats.active, color: '#10b981' },
+      { name: 'Inactive', value: computedStats.inactive, color: '#f59e0b' },
+      { name: 'Failed', value: computedStats.failed, color: '#f43f5e' },
     ],
-    [data.stats.active, data.stats.inactive, data.stats.failed]
+    [computedStats.active, computedStats.inactive, computedStats.failed]
   )
 
   const planBars = useMemo(() => {
@@ -491,14 +520,22 @@ export default function MerchantDashboard() {
   }, [data.plans, data.customers])
 
   const filteredCustomers = useMemo(() => {
+    const nowMs = Date.now()
     return data.customers.filter((sub) => {
-      const matchesStatus = statusFilter === 'all' || sub.status === statusFilter
+      const effectiveStatus = resolveEffectiveStatus(sub, nowMs)
+      const matchesStatus =
+        statusFilter === 'all' ||
+        (statusFilter === 'expired'
+          ? effectiveStatus === 'expired' || effectiveStatus === 'cancelled'
+          : effectiveStatus === statusFilter)
+
       const q = customerSearch.trim().toLowerCase()
       const matchesSearch =
         !q ||
         sub.userEmail?.toLowerCase().includes(q) ||
         sub.userAddress?.toLowerCase().includes(q) ||
-        sub.planId?.title?.toLowerCase().includes(q)
+        sub.planId?.title?.toLowerCase().includes(q) ||
+        sub.failureReason?.toLowerCase().includes(q)
       return matchesStatus && matchesSearch
     })
   }, [data.customers, customerSearch, statusFilter])
@@ -514,8 +551,9 @@ export default function MerchantDashboard() {
 
   if (!session) return null
 
-  const getInitial = () => (session.user?.name ? session.user.name.charAt(0).toUpperCase() : 'M')
-  const totalSubs = data.stats.active + data.stats.inactive + data.stats.failed
+  const getInitial = () =>
+    session.user?.name ? session.user.name.charAt(0).toUpperCase() : 'M'
+  const totalSubs = computedStats.active + computedStats.inactive + computedStats.failed
 
   return (
     <div className="min-h-dvh bg-slate-50 text-slate-900 pb-20 font-sans">
@@ -540,14 +578,15 @@ export default function MerchantDashboard() {
                 <span className="text-white font-black text-lg">P</span>
               </div>
               <div className="flex items-center gap-2">
-                <span className="text-xl font-black tracking-tight text-slate-900">Paynexa</span>
+                <span className="text-xl font-black tracking-tight text-slate-900">
+                  Paynexa
+                </span>
                 <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
                   Base Sepolia
                 </span>
               </div>
             </Link>
-
             <button
               type="button"
               onClick={openProfileModal}
@@ -574,7 +613,6 @@ export default function MerchantDashboard() {
               </div>
             </button>
           </div>
-
           <div className="flex items-center gap-2.5 sm:gap-3 flex-shrink-0">
             {isAffiliate && (
               <Link
@@ -584,7 +622,6 @@ export default function MerchantDashboard() {
                 Affiliate Portal
               </Link>
             )}
-
             {isConnected && (
               <Link
                 href="/create-plan"
@@ -593,9 +630,7 @@ export default function MerchantDashboard() {
                 + Create Plan
               </Link>
             )}
-
             <ConnectButton accountStatus="address" showBalance={false} chainStatus="none" />
-
             <button
               type="button"
               onClick={handleLogout}
@@ -622,7 +657,6 @@ export default function MerchantDashboard() {
                 Monitor stablecoin revenue, manage subscription tiers, and track subscriber renewals in real time.
               </p>
             </div>
-
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
@@ -642,19 +676,42 @@ export default function MerchantDashboard() {
         </section>
 
         <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
-          <KpiCard label="Monthly Revenue" value={`$${data.stats.revenue.toFixed(2)}`} badge="Net USDT" accent="blue" />
-          <KpiCard label="Active Subscriptions" value={String(data.stats.active)} badge="Healthy" accent="emerald" />
-          <KpiCard label="Inactive / Expired" value={String(data.stats.inactive)} badge="Needs Renewal" accent="amber" />
-          <KpiCard label="Failed Attempts" value={String(data.stats.failed)} badge="Attention" accent="rose" />
+          <KpiCard
+            label="Monthly Revenue"
+            value={`$${computedStats.revenue.toFixed(2)}`}
+            badge="Net USDT"
+            accent="blue"
+          />
+          <KpiCard
+            label="Active Subscriptions"
+            value={String(computedStats.active)}
+            badge="Healthy"
+            accent="emerald"
+          />
+          <KpiCard
+            label="Inactive / Expired"
+            value={String(computedStats.inactive)}
+            badge="Needs Renewal"
+            accent="amber"
+          />
+          <KpiCard
+            label="Failed Attempts"
+            value={String(computedStats.failed)}
+            badge="Attention"
+            accent="rose"
+          />
         </section>
 
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-5 bg-white rounded-[1.75rem] border border-slate-200/80 p-6 sm:p-7 shadow-sm flex flex-col justify-between">
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-widest text-slate-400">Subscriber Health</p>
-              <h2 className="text-lg font-extrabold text-slate-900 mt-1">Subscription Status Mix</h2>
+              <p className="text-[11px] font-bold uppercase tracking-widest text-slate-400">
+                Subscriber Health
+              </p>
+              <h2 className="text-lg font-extrabold text-slate-900 mt-1">
+                Subscription Status Mix
+              </h2>
             </div>
-
             <div className="my-4 grid grid-cols-1 sm:grid-cols-12 items-center gap-4">
               <div className="sm:col-span-7 h-52 relative">
                 {totalSubs > 0 ? (
@@ -692,10 +749,11 @@ export default function MerchantDashboard() {
                 )}
                 <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
                   <span className="text-xl font-black text-slate-900">{totalSubs}</span>
-                  <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400">Total</span>
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                    Total
+                  </span>
                 </div>
               </div>
-
               <div className="sm:col-span-5 space-y-2.5 text-xs">
                 {statusPieData.map((item) => (
                   <div
@@ -703,7 +761,10 @@ export default function MerchantDashboard() {
                     className="flex items-center justify-between py-2 px-3 rounded-xl bg-slate-50 border border-slate-100"
                   >
                     <div className="flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: item.color }} />
+                      <span
+                        className="w-2.5 h-2.5 rounded-full"
+                        style={{ backgroundColor: item.color }}
+                      />
                       <span className="font-semibold text-slate-700">{item.name}</span>
                     </div>
                     <span className="font-black text-slate-900">{item.value}</span>
@@ -716,12 +777,17 @@ export default function MerchantDashboard() {
           <div className="lg:col-span-7 bg-white rounded-[1.75rem] border border-slate-200/80 p-6 sm:p-7 shadow-sm flex flex-col justify-between">
             <div className="flex items-center justify-between gap-4 mb-4">
               <div>
-                <p className="text-[11px] font-bold uppercase tracking-widest text-slate-400">Tier Performance</p>
-                <h2 className="text-lg font-extrabold text-slate-900 mt-1">Net Volume by Plan (USDT)</h2>
+                <p className="text-[11px] font-bold uppercase tracking-widest text-slate-400">
+                  Tier Performance
+                </p>
+                <h2 className="text-lg font-extrabold text-slate-900 mt-1">
+                  Net Volume by Plan (USDT)
+                </h2>
               </div>
-              <span className="text-[11px] font-semibold text-slate-400">After 1.5% fee</span>
+              <span className="text-[11px] font-semibold text-slate-400">
+                After 1.5% fee
+              </span>
             </div>
-
             <div className="h-56 w-full">
               {planBars.length > 0 ? (
                 <ResponsiveContainer width="100%" height="100%">
@@ -765,14 +831,17 @@ export default function MerchantDashboard() {
         <section className="space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-xl font-extrabold text-slate-900 tracking-tight">Your Subscription Plans</h2>
-              <p className="text-xs text-slate-500 mt-0.5">Copy checkout links, edit plan terms, or remove plans.</p>
+              <h2 className="text-xl font-extrabold text-slate-900 tracking-tight">
+                Your Subscription Plans
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Copy checkout links, edit plan terms, or remove plans.
+              </p>
             </div>
             <span className="text-xs font-bold text-slate-500 bg-white border border-slate-200 px-3 py-1.5 rounded-full">
               {data.plans.length} {data.plans.length === 1 ? 'Plan' : 'Plans'}
             </span>
           </div>
-
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
             {data.plans.length > 0 ? (
               data.plans.map((plan) => (
@@ -782,7 +851,9 @@ export default function MerchantDashboard() {
                 >
                   <div>
                     <div className="flex items-start justify-between gap-3">
-                      <h3 className="font-extrabold text-lg text-slate-900 leading-snug">{plan.title}</h3>
+                      <h3 className="font-extrabold text-lg text-slate-900 leading-snug">
+                        {plan.title}
+                      </h3>
                       <span
                         className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase border flex-shrink-0 ${
                           plan.active === false
@@ -793,14 +864,12 @@ export default function MerchantDashboard() {
                         {plan.active === false ? 'Paused' : 'Testnet'}
                       </span>
                     </div>
-
                     <div className="mt-4 flex items-baseline gap-1.5">
                       <span className="text-3xl font-black text-slate-900">${plan.price}</span>
                       <span className="text-xs font-bold uppercase text-blue-600">USDT</span>
                       <span className="text-xs text-slate-400 font-medium">/ {plan.interval}</span>
                     </div>
                   </div>
-
                   <div className="mt-6 pt-4 border-t border-slate-100 flex items-center gap-2">
                     <button
                       type="button"
@@ -847,10 +916,13 @@ export default function MerchantDashboard() {
         <section className="bg-white rounded-[2rem] border border-slate-200/80 shadow-sm overflow-hidden">
           <div className="p-6 sm:p-8 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
             <div>
-              <h2 className="text-xl font-extrabold text-slate-900 tracking-tight">Recent Customers</h2>
-              <p className="text-xs text-slate-500 mt-0.5">{filteredCustomers.length} matching records</p>
+              <h2 className="text-xl font-extrabold text-slate-900 tracking-tight">
+                Recent Customers
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {filteredCustomers.length} matching records
+              </p>
             </div>
-
             <div className="flex flex-wrap items-center gap-2.5">
               <input
                 type="text"
@@ -859,7 +931,6 @@ export default function MerchantDashboard() {
                 placeholder="Search email, wallet, plan..."
                 className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-800 bg-slate-50 focus:bg-white focus:border-blue-500 outline-none w-56"
               />
-
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value as any)}
@@ -870,7 +941,6 @@ export default function MerchantDashboard() {
                 <option value="expired">Expired</option>
                 <option value="failed">Failed</option>
               </select>
-
               <button
                 type="button"
                 onClick={handleExportCsv}
@@ -880,7 +950,6 @@ export default function MerchantDashboard() {
               </button>
             </div>
           </div>
-
           <div className="overflow-x-auto">
             <table className="w-full text-left">
               <thead>
@@ -893,35 +962,48 @@ export default function MerchantDashboard() {
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredCustomers.length > 0 ? (
-                  filteredCustomers.map((sub) => (
-                    <tr key={sub._id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-4 px-6">
-                        <p className="font-bold text-slate-900">{sub.userEmail || 'Anonymous'}</p>
-                        <p className="text-xs font-mono text-slate-400 truncate max-w-[220px]">
-                          {sub.userAddress}
-                        </p>
-                      </td>
-                      <td className="py-4 px-6 font-semibold text-slate-700">
-                        {sub.planId?.title || 'Subscription Tier'}
-                      </td>
-                      <td className="py-4 px-6">
-                        <span
-                          className={`inline-flex px-2.5 py-1 rounded-full text-[10px] font-bold uppercase border ${
-                            sub.status === 'active'
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : sub.status === 'failed'
-                              ? 'bg-rose-50 text-rose-700 border-rose-200'
-                              : 'bg-amber-50 text-amber-800 border-amber-200'
-                          }`}
-                        >
-                          {sub.status || 'unknown'}
-                        </span>
-                      </td>
-                      <td className="py-4 px-6 text-right font-extrabold text-slate-900">
-                        ${(Number(sub.planId?.price || 0) * 0.985).toFixed(2)} USDT
-                      </td>
-                    </tr>
-                  ))
+                  filteredCustomers.map((sub, idx) => {
+                    const effectiveStatus = resolveEffectiveStatus(sub, Date.now())
+                    return (
+                      <tr
+                        key={sub._id || sub.id || `${sub.userAddress}-${idx}`}
+                        className="hover:bg-slate-50/70 transition-colors"
+                      >
+                        <td className="py-4 px-6">
+                          <p className="font-bold text-slate-900">
+                            {sub.userEmail || 'Anonymous'}
+                          </p>
+                          <p className="text-xs font-mono text-slate-400 truncate max-w-[220px]">
+                            {sub.userAddress}
+                          </p>
+                        </td>
+                        <td className="py-4 px-6 font-semibold text-slate-700">
+                          {sub.planId?.title || 'Subscription Tier'}
+                        </td>
+                        <td className="py-4 px-6">
+                          <span
+                            className={`inline-flex px-2.5 py-1 rounded-full text-[10px] font-bold uppercase border ${
+                              effectiveStatus === 'active'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : effectiveStatus === 'failed'
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}
+                          >
+                            {effectiveStatus}
+                          </span>
+                          {effectiveStatus === 'failed' && sub.failureReason && (
+                            <p className="text-[11px] text-rose-600 mt-1 max-w-[240px] truncate">
+                              {sub.failureReason}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-4 px-6 text-right font-extrabold text-slate-900">
+                          ${(Number(sub.planId?.price || 0) * 0.985).toFixed(2)} USDT
+                        </td>
+                      </tr>
+                    )
+                  })
                 ) : (
                   <tr>
                     <td colSpan={4} className="py-12 px-6 text-center text-sm text-slate-400">
@@ -952,10 +1034,9 @@ export default function MerchantDashboard() {
                 disabled={isSavingProfile}
                 className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-sm"
               >
-                ✕
+                X
               </button>
             </div>
-
             <form onSubmit={handleSaveProfile} className="space-y-5">
               <div className="flex items-center gap-4">
                 {previewUrl ? (
@@ -969,7 +1050,6 @@ export default function MerchantDashboard() {
                     {getInitial()}
                   </div>
                 )}
-
                 <div className="space-y-1.5">
                   <input
                     ref={fileInputRef}
@@ -989,7 +1069,6 @@ export default function MerchantDashboard() {
                   <p className="text-[11px] text-slate-400">PNG, JPG, or WEBP</p>
                 </div>
               </div>
-
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
                   Business Name
@@ -1003,13 +1082,11 @@ export default function MerchantDashboard() {
                   required
                 />
               </div>
-
               {modalError && (
                 <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
                   {modalError}
                 </div>
               )}
-
               <div className="flex items-center gap-3 pt-2">
                 <button
                   type="button"
@@ -1049,10 +1126,9 @@ export default function MerchantDashboard() {
                 disabled={isSavingPlan}
                 className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-sm"
               >
-                ✕
+                X
               </button>
             </div>
-
             <form onSubmit={handleSavePlan} className="space-y-4">
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
@@ -1067,7 +1143,6 @@ export default function MerchantDashboard() {
                   required
                 />
               </div>
-
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
                   Price (USDT)
@@ -1083,7 +1158,6 @@ export default function MerchantDashboard() {
                   required
                 />
               </div>
-
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
                   Webhook URL
@@ -1097,7 +1171,6 @@ export default function MerchantDashboard() {
                   className="w-full px-4 py-3 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-blue-600 outline-none text-sm font-medium text-slate-900"
                 />
               </div>
-
               <label className="flex items-center gap-2.5 text-xs font-bold text-slate-700 cursor-pointer pt-1">
                 <input
                   type="checkbox"
@@ -1108,13 +1181,11 @@ export default function MerchantDashboard() {
                 />
                 Plan is active for checkout
               </label>
-
               {editPlanError && (
                 <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
                   {editPlanError}
                 </div>
               )}
-
               <div className="flex items-center gap-3 pt-2">
                 <button
                   type="button"
@@ -1147,16 +1218,16 @@ export default function MerchantDashboard() {
               </p>
               <h3 className="text-xl font-black text-slate-900 mt-1">Delete Plan</h3>
               <p className="text-sm text-slate-500 mt-2">
-                Are you sure you want to delete <strong className="text-slate-900">{planToDelete.title}</strong>? This cannot be undone.
+                Are you sure you want to delete{' '}
+                <strong className="text-slate-900">{planToDelete.title}</strong>? This cannot be
+                undone.
               </p>
             </div>
-
             {deleteError && (
               <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
                 {deleteError}
               </div>
             )}
-
             <div className="flex items-center gap-3">
               <button
                 type="button"
