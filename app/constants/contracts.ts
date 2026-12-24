@@ -11,19 +11,19 @@ export interface NetworkConfig {
 
 // 🧪 BASE SEPOLIA TESTNET CONFIGURATION
 export const TESTNET_CONFIG: NetworkConfig = {
-  CHAIN_ID: 84532, 
-  GATEWAY_ADDRESS: "0xA17F5ad4056e531E2E0F51485FF8fabf7602592A",
+  CHAIN_ID: 84532,
+  GATEWAY_ADDRESS: "0x4120f9483C84d389c37da61AA3A2BacFfe1d368D",
   // Ensure your test users are using this exact faucet variant
-  USDT_ADDRESS: "0x036cbd53842c5426634e7929541ec2318f3dcf7e", 
+  USDT_ADDRESS: "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
   TOKEN_DECIMALS: 6,
 };
 
 // 🚀 BASE PRODUCTION MAINNET CONFIGURATION
 export const MAINNET_CONFIG: NetworkConfig = {
-  CHAIN_ID: 8453, 
-  GATEWAY_ADDRESS: "0xYourActualBaseMainnetGatewayContractAddressHere",
+  CHAIN_ID: 8453,
+  GATEWAY_ADDRESS: "0xA17F5ad4056e531E2E0F51485FF8fabf7602592A",
   // 🪙 Updated to standard Native USDT on Base Mainnet for maximum user compatibility
-  USDT_ADDRESS: "0xfb9186570add009a657a436526c5210038df13ed", 
+  USDT_ADDRESS: "0xfb9186570add009a657a436526c5210038df13ed",
   TOKEN_DECIMALS: 6,
 };
 
@@ -91,6 +91,13 @@ export const USDT_ABI = [
     "name": "approve",
     "outputs": [{ "internalType": "bool", "name": "", "type": "bool" }],
     "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [{ "internalType": "address", "name": "account", "type": "address" }],
+    "name": "balanceOf",
+    "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }],
+    "stateMutability": "view",
     "type": "function"
   }
 ] as const;

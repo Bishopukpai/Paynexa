@@ -4,6 +4,8 @@ import Subscription from '../../models/Subscription';
 import Plan from '../../models/Plans';
 import { resend } from '../../lib/resend';
 
+const ALLOWED_CURRENCIES = ['USDC', 'USDT', 'ETH'] as const;
+
 export async function POST(req: Request) {
   try {
     await dbConnect();
@@ -24,6 +26,13 @@ export async function POST(req: Request) {
     if (!plan) {
       return NextResponse.json({ error: "Plan not found." }, { status: 404 });
     }
+
+    const rawCurrency = String(currency || plan.currency || 'USDT').trim().toUpperCase();
+    const resolvedCurrency = ALLOWED_CURRENCIES.includes(
+      rawCurrency as (typeof ALLOWED_CURRENCIES)[number]
+    )
+      ? rawCurrency
+      : 'USDT';
 
     // 4. Calculate Expiry Date based on Plan Interval
     const expiryDate = new Date();
@@ -47,20 +56,21 @@ export async function POST(req: Request) {
       userEmail: userEmail.toLowerCase(),
       planId,
       transactionHash,
+      currency: resolvedCurrency,
       expiryDate,
       status: 'active',
-      mode: mode || plan.mode || 'production' 
+      mode: mode || plan.mode || 'production'
     });
 
     // 6. TRIGGER THE WEBHOOK
     const saasWebhookUrl = plan.webhookUrl || process.env.NEXT_PUBLIC_DEFAULT_SAAS_WEBHOOK;
-    
+
     if (saasWebhookUrl) {
       try {
         // Fire-and-forget payload structure
         fetch(saasWebhookUrl, {
           method: 'POST',
-          headers: { 
+          headers: {
             'Content-Type': 'application/json',
             'X-Paynexa-Event': 'subscription.activated'
           },
@@ -72,7 +82,7 @@ export async function POST(req: Request) {
               userEmail: userEmail.toLowerCase(),
               planId: planId,
               amount: plan.price,
-              currency: currency || plan.currency || 'USDT',
+              currency: resolvedCurrency,
               expiryDate: expiryDate,
               transactionHash: transactionHash
             }
@@ -95,7 +105,7 @@ export async function POST(req: Request) {
         subject: `${environmentTag}Payment Confirmed - Your Subscription is Active!`,
         html: `
           <div style="font-family: sans-serif; padding: 24px; border: 1px solid #e2e8f0; border-radius: 16px; max-width: 600px; margin: 0 auto;">
-            
+
             <div style="text-align: center; margin-bottom: 24px;">
               <span style="background: ${currentMode === 'test' ? '#fef3c7' : '#dbeafe'}; color: ${currentMode === 'test' ? '#92400e' : '#1e40af'}; font-size: 11px; font-weight: bold; padding: 4px 12px; border-radius: 9999px; text-transform: uppercase; tracking-wider: 0.5px;">
                 ${currentMode} Mode
@@ -124,10 +134,10 @@ export async function POST(req: Request) {
 
             <h2 style="color: #2563eb; margin-top: 0; font-size: 22px; font-weight: 800;">Payment Successful!</h2>
             <p style="color: #334155; font-size: 15px; line-height: 1.5;">Your transaction was securely processed over the blockchain. Your account subscription access is now fully active.</p>
-            
+
             <div style="background: #f8fafc; padding: 20px; border-radius: 12px; margin: 24px 0; border: 1px solid #f1f5f9;">
               <p style="margin: 0 0 8px 0; color: #475569; font-size: 14px;"><strong>Product / Plan:</strong> <span style="color: #0f172a;">${plan.title}</span></p>
-              <p style="margin: 0 0 8px 0; color: #475569; font-size: 14px;"><strong>Amount Settled:</strong> <span style="color: #2563eb; font-weight: bold;">${plan.price} ${currency || 'USDT'}</span></p>
+              <p style="margin: 0 0 8px 0; color: #475569; font-size: 14px;"><strong>Amount Settled:</strong> <span style="color: #2563eb; font-weight: bold;">${plan.price} ${resolvedCurrency}</span></p>
               <p style="margin: 0; color: #475569; font-size: 14px;"><strong>Expiration Date:</strong> <span style="color: #0f172a;">${expiryDate.toLocaleString()}</span></p>
             </div>
 
@@ -135,7 +145,7 @@ export async function POST(req: Request) {
               <strong style="color: #475569; font-size: 11px; text-transform: uppercase; tracking-wide: 0.5px;">On-Chain Tx Hash</strong><br />
               <code style="word-break: break-all; color: #0f172a; font-size: 12px; font-family: monospace;">${transactionHash}</code>
             </p>
-            
+
             <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 28px 0;" />
             <p style="font-size: 11px; color: #94a3b8; text-align: center; letter-spacing: 0.3px;">
               This invoice is automated. Secured by Paynexa Cryptographic Payment Routing Infrastructure.
@@ -157,14 +167,14 @@ export async function POST(req: Request) {
 
   } catch (error: any) {
     console.error("Subscription POST Error:", error);
-    
+
     if (error.code === 11000) {
       return NextResponse.json(
-        { error: "This transaction has already been processed." }, 
+        { error: "This transaction has already been processed." },
         { status: 400 }
       );
     }
-    
+
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }

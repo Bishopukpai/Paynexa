@@ -6,6 +6,48 @@ import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useEffect, useState, Suspense } from "react"
 
+const STEPS = [
+  { id: 1, title: "Business", subtitle: "Brand & category" },
+  { id: 2, title: "Locale", subtitle: "Region, time & language" },
+  { id: 3, title: "Security", subtitle: "Email & password" },
+  { id: 4, title: "Review", subtitle: "Confirm & launch" },
+] as const
+
+const BUSINESS_CATEGORIES = [
+  "SaaS & Software",
+  "Creator & Media",
+  "E-Commerce",
+  "Agency & Consulting",
+  "EdTech & Courses",
+  "Web3 & Gaming",
+] as const
+
+const COMMON_TIMEZONES = [
+  "Africa/Lagos",
+  "Africa/Accra",
+  "Africa/Nairobi",
+  "Africa/Johannesburg",
+  "Europe/London",
+  "Europe/Berlin",
+  "America/New_York",
+  "America/Chicago",
+  "America/Los_Angeles",
+  "Asia/Dubai",
+  "Asia/Singapore",
+  "UTC",
+] as const
+
+const LANGUAGES = [
+  { code: "en", label: "English" },
+  { code: "fr", label: "French (Français)" },
+  { code: "pt", label: "Portuguese (Português)" },
+  { code: "es", label: "Spanish (Español)" },
+  { code: "ar", label: "Arabic (العربية)" },
+  { code: "de", label: "German (Deutsch)" },
+] as const
+
+const CURRENCIES = ["USDT", "USDC", "USD", "EUR", "NGN", "GBP"] as const
+
 function getCookie(name: string): string | null {
   if (typeof window === "undefined") return null
 
@@ -25,15 +67,32 @@ function SignupForm() {
 
   const { authenticated, user, ready } = usePrivy()
 
-  const [refCode, setRefCode] = useState<string | null>(null)
+  const [step, setStep] = useState<number>(1)
+
+  // Step 1: Business info
   const [businessName, setBusinessName] = useState("")
+  const [businessCategory, setBusinessCategory] = useState<string>(BUSINESS_CATEGORIES[0])
+
+  // Step 2: Location, timezone, language & billing defaults
+  const [country, setCountry] = useState("")
+  const [city, setCity] = useState("")
+  const [timezone, setTimezone] = useState("UTC")
+  const [language, setLanguage] = useState("en")
+  const [defaultCurrency, setDefaultCurrency] = useState<string>("USDT")
+  const [refCode, setRefCode] = useState<string | null>(null)
+  const [manualRefInput, setManualRefInput] = useState("")
+
+  // Step 3: Account & security
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
-
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
 
+  // Step 4: Terms confirmation
+  const [acceptedTerms, setAcceptedTerms] = useState(false)
+
+  // Submission & feedback states
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
@@ -41,26 +100,49 @@ function SignupForm() {
   const [passwordFeedback, setPasswordFeedback] = useState({
     score: 0,
     label: "Empty",
-    color: "bg-gray-200",
+    barColor: "bg-slate-200",
+    textColor: "text-slate-400",
   })
 
-  // ===========================================================================
-  // REFERRAL CODE
-  // ===========================================================================
-
+  // Auto-detect browser timezone & language + referral code
   useEffect(() => {
+    try {
+      const detectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone
+      if (detectedTz) {
+        setTimezone(detectedTz)
+        if (!city && detectedTz.includes("/")) {
+          const inferredCity = detectedTz.split("/").pop()?.replace(/_/g, " ")
+          if (inferredCity) setCity(inferredCity)
+        }
+      }
+    } catch {
+      // Fallback stays UTC
+    }
+
+    const browserLang = navigator.language?.split("-")[0]?.toLowerCase()
+    if (browserLang && LANGUAGES.some((l) => l.code === browserLang)) {
+      setLanguage(browserLang)
+    }
+
     const queryRef = searchParams.get("ref")
     const cookieRef = getCookie("paynexa_ref")
-    const activeRef = queryRef || cookieRef
+    const activeRef = (queryRef || cookieRef)?.trim().toUpperCase() || null
 
     if (activeRef) {
-      setRefCode(activeRef.trim().toUpperCase())
+      setRefCode(activeRef)
+      setManualRefInput(activeRef)
     }
   }, [searchParams])
 
-  // ===========================================================================
-  // PRIVY SOCIAL AUTHENTICATION
-  // ===========================================================================
+  const activeReferral = (manualRefInput || refCode || "").trim().toUpperCase() || null
+
+  const buildLocalePayload = () => ({
+    country: country.trim() || undefined,
+    city: city.trim() || undefined,
+    timezone: timezone.trim() || "UTC",
+    language,
+    defaultCurrency,
+  })
 
   const handlePrivySync = async (privyUser: User | null) => {
     if (!privyUser) return
@@ -82,26 +164,23 @@ function SignupForm() {
         body: JSON.stringify({
           privyId: privyUser?.id,
           email: userEmail,
-          referredBy: refCode,
+          businessName: businessName.trim() || undefined,
+          category: businessCategory,
+          referredBy: activeReferral,
+          ...buildLocalePayload(),
         }),
       })
 
       const data = await res.json()
 
       if (!res.ok) {
-        throw new Error(
-          data.error || "Social authentication sync failed."
-        )
+        throw new Error(data.error || "Social authentication sync failed.")
       }
 
-      // Privy authentication is already established.
-      // Send the user directly to the dashboard.
       router.push("/dashboard")
       router.refresh()
     } catch (err: any) {
-      setErrorMessage(
-        err.message || "Failed to finalize social registration."
-      )
+      setErrorMessage(err.message || "Failed to finalize social registration.")
     } finally {
       setIsSubmitting(false)
     }
@@ -116,148 +195,149 @@ function SignupForm() {
     },
   })
 
-  // ===========================================================================
-  // HANDLE EXISTING PRIVY AUTHENTICATION
-  // ===========================================================================
-
   useEffect(() => {
     if (ready && authenticated && user) {
       handlePrivySync(user)
     }
   }, [ready, authenticated, user])
 
-  // ===========================================================================
-  // PASSWORD STRENGTH
-  // ===========================================================================
-
   useEffect(() => {
     if (!password) {
       setPasswordFeedback({
         score: 0,
         label: "Empty",
-        color: "bg-gray-200",
+        barColor: "bg-slate-200",
+        textColor: "text-slate-400",
       })
       return
     }
 
     let score = 0
-
     if (password.length >= 8) score++
     if (/[A-Z]/.test(password)) score++
     if (/[0-9]/.test(password)) score++
     if (/[^A-Za-z0-9]/.test(password)) score++
 
-    if (password.length < 6) {
+    if (password.length < 6 || score <= 1) {
       setPasswordFeedback({
         score: 1,
-        label: "Weak (Too Short)",
-        color: "bg-red-500",
-      })
-    } else if (score <= 1) {
-      setPasswordFeedback({
-        score: 1,
-        label: "Weak",
-        color: "bg-red-500",
+        label: password.length < 6 ? "Weak (Too Short)" : "Weak",
+        barColor: "bg-rose-500",
+        textColor: "text-rose-600",
       })
     } else if (score === 2) {
       setPasswordFeedback({
         score: 2,
         label: "Fair",
-        color: "bg-orange-400",
+        barColor: "bg-amber-400",
+        textColor: "text-amber-600",
       })
     } else if (score === 3) {
       setPasswordFeedback({
         score: 3,
         label: "Good",
-        color: "bg-blue-500",
+        barColor: "bg-blue-600",
+        textColor: "text-blue-600",
       })
-    } else if (score === 4) {
+    } else {
       setPasswordFeedback({
         score: 4,
         label: "Strong",
-        color: "bg-green-500",
+        barColor: "bg-emerald-500",
+        textColor: "text-emerald-600",
       })
     }
   }, [password])
 
-  // ===========================================================================
-  // CREDENTIALS SIGNUP
-  // ===========================================================================
-  //
-  // Flow:
-  //
-  // 1. Create account through /api/auth/signup
-  // 2. Account is created with isVerified: true
-  // 3. Automatically sign in using NextAuth credentials
-  // 4. NextAuth creates the JWT session
-  // 5. Redirect to /dashboard
-  //
-  // ===========================================================================
+  const passwordsMatch = confirmPassword.length > 0 && password === confirmPassword
 
-  const handleCredentialsSignup = async (
-    e: React.FormEvent<HTMLFormElement>
-  ) => {
+  const validateStep = (targetStep: number): string | null => {
+    if (targetStep === 1) {
+      if (!businessName.trim()) return "Please enter your business name."
+      if (!businessCategory.trim()) return "Please select a business category."
+    }
+    if (targetStep === 2) {
+      if (!country.trim()) return "Please enter your country."
+      if (!timezone.trim()) return "Please select or enter a timezone."
+      if (!language) return "Please select your preferred language."
+    }
+    if (targetStep === 3) {
+      const trimmedEmail = email.trim()
+      if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+        return "Please enter a valid email address."
+      }
+      if (password.length < 8) return "Password must be at least 8 characters."
+      if (password !== confirmPassword) return "Passwords do not match."
+      if (passwordFeedback.score < 2) return "Please choose a stronger password."
+    }
+    return null
+  }
+
+  const handleNextStep = () => {
+    setErrorMessage(null)
+    const validationError = validateStep(step)
+    if (validationError) {
+      setErrorMessage(validationError)
+      return
+    }
+    setStep((prev) => Math.min(4, prev + 1))
+  }
+
+  const handlePrevStep = () => {
+    setErrorMessage(null)
+    setStep((prev) => Math.max(1, prev - 1))
+  }
+
+  const handleJumpToStep = (target: number) => {
+    if (target <= step) {
+      setErrorMessage(null)
+      setStep(target)
+    }
+  }
+
+  const handleCredentialsSignup = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
 
     setErrorMessage(null)
     setSuccessMessage(null)
 
-    // -------------------------------------------------------------------------
-    // Validate passwords
-    // -------------------------------------------------------------------------
-
-    if (password !== confirmPassword) {
-      setErrorMessage("Passwords do not match.")
-      return
+    for (const s of [1, 2, 3]) {
+      const err = validateStep(s)
+      if (err) {
+        setStep(s)
+        setErrorMessage(err)
+        return
+      }
     }
 
-    if (passwordFeedback.score < 2) {
-      setErrorMessage("Please choose a stronger password.")
+    if (!acceptedTerms) {
+      setErrorMessage("Please accept the Terms and Privacy Policy to continue.")
       return
     }
 
     setIsSubmitting(true)
 
     try {
-      // -----------------------------------------------------------------------
-      // STEP 1: CREATE THE ACCOUNT
-      // -----------------------------------------------------------------------
-
       const signupRes = await fetch("/api/auth/signup", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          businessName,
-          email,
+          businessName: businessName.trim(),
+          category: businessCategory,
+          email: email.toLowerCase().trim(),
           password,
-          referredBy: refCode,
+          referredBy: activeReferral,
+          ...buildLocalePayload(),
         }),
       })
 
       const signupData = await signupRes.json()
 
       if (!signupRes.ok) {
-        throw new Error(
-          signupData.error ||
-            "Something went wrong during registration."
-        )
+        throw new Error(signupData.error || "Something went wrong during registration.")
       }
-
-      // -----------------------------------------------------------------------
-      // STEP 2: AUTOMATICALLY LOG THE USER IN
-      // -----------------------------------------------------------------------
-      //
-      // Your NextAuth credentials provider will:
-      //
-      // - Find the newly created Business
-      // - Compare the password with bcrypt
-      // - Confirm isVerified === true
-      // - Return the user
-      // - Create the JWT session
-      //
-      // -----------------------------------------------------------------------
 
       const loginResult = await signIn("credentials", {
         email: email.toLowerCase().trim(),
@@ -272,312 +352,563 @@ function SignupForm() {
       }
 
       if (loginResult.error) {
-        console.error(
-          "Automatic credentials login failed:",
-          loginResult.error
-        )
-
+        console.error("Automatic credentials login failed:", loginResult.error)
         throw new Error(
           "Account created successfully, but automatic login failed. Please log in manually."
         )
       }
 
-      // -----------------------------------------------------------------------
-      // STEP 3: REDIRECT TO DASHBOARD
-      // -----------------------------------------------------------------------
-
+      setSuccessMessage("Account created. Redirecting to your workspace...")
       router.push("/dashboard")
       router.refresh()
     } catch (err: any) {
       console.error("Credentials signup error:", err)
-
-      setErrorMessage(
-        err.message || "Failed to create account."
-      )
+      setErrorMessage(err.message || "Failed to create account.")
     } finally {
       setIsSubmitting(false)
     }
   }
 
-  // ===========================================================================
-  // UI
-  // ===========================================================================
+  const languageLabel =
+    LANGUAGES.find((l) => l.code === language)?.label || language
 
   return (
-    <div className="max-w-md w-full bg-white rounded-[2.5rem] shadow-xl border border-gray-100 p-10 relative overflow-hidden">
+    <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 rounded-[2.25rem] overflow-hidden border border-slate-200/80 bg-white shadow-2xl">
+      {/* Left Brand & Stepper Panel */}
+      <aside className="hidden lg:flex lg:col-span-5 flex-col justify-between bg-slate-900 text-white p-10 relative overflow-hidden">
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(59,130,246,0.32),transparent_58%)]" />
 
-      {/* Header */}
-      <div className="text-center mb-8">
-        <div className="flex justify-center mb-4">
-          <div className="w-14 h-14 bg-blue-600 rounded-2xl flex items-center justify-center shadow-lg shadow-blue-200">
-            <span className="text-2xl font-bold text-white">
-              P
+        <div className="relative z-10 space-y-8">
+          <Link href="/" className="inline-flex items-center gap-3">
+            <div className="w-11 h-11 rounded-xl bg-blue-600 flex items-center justify-center shadow-lg shadow-blue-600/30">
+              <span className="text-xl font-black text-white">P</span>
+            </div>
+            <div>
+              <span className="text-xl font-black tracking-tight block leading-none">
+                Paynexa
+              </span>
+              <span className="text-[11px] font-semibold text-blue-300 tracking-wide">
+                On-Chain Billing OS
+              </span>
+            </div>
+          </Link>
+
+          <div className="space-y-2">
+            <p className="text-[11px] font-bold uppercase tracking-widest text-blue-300">
+              4-Step Onboarding
+            </p>
+            <h2 className="text-2xl font-black tracking-tight leading-snug">
+              Set up your merchant workspace.
+            </h2>
+          </div>
+
+          <ol className="space-y-3">
+            {STEPS.map((item) => {
+              const isCurrent = step === item.id
+              const isCompleted = step > item.id
+              return (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => handleJumpToStep(item.id)}
+                    disabled={item.id > step || isSubmitting}
+                    className={`w-full flex items-center gap-3.5 p-3 rounded-2xl border text-left transition-all ${
+                      isCurrent
+                        ? "bg-white/12 border-blue-400/60 text-white"
+                        : isCompleted
+                        ? "bg-white/5 border-white/10 text-slate-200 hover:bg-white/10 cursor-pointer"
+                        : "bg-transparent border-white/5 text-slate-500 cursor-default"
+                    }`}
+                  >
+                    <span
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-black flex-shrink-0 ${
+                        isCurrent
+                          ? "bg-blue-600 text-white"
+                          : isCompleted
+                          ? "bg-emerald-500 text-slate-950"
+                          : "bg-white/10 text-slate-400"
+                      }`}
+                    >
+                      {isCompleted ? "✓" : item.id}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold leading-tight">{item.title}</p>
+                      <p className="text-[11px] text-slate-400 truncate">{item.subtitle}</p>
+                    </div>
+                  </button>
+                </li>
+              )
+            })}
+          </ol>
+        </div>
+
+        <div className="relative z-10 space-y-2 pt-8 border-t border-white/10 text-xs text-slate-300">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-slate-400">Detected Locale</span>
+            <span className="font-extrabold text-white">
+              {language.toUpperCase()} · {defaultCurrency}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-slate-400">Timezone</span>
+            <span className="font-extrabold text-emerald-400 truncate max-w-[180px]">
+              {timezone}
             </span>
           </div>
         </div>
+      </aside>
 
-        <h1 className="text-2xl font-black text-gray-900 tracking-tight">
-          Create your Account
-        </h1>
-
-        <p className="text-gray-400 text-sm font-medium mt-1">
-          Get started with Paynexa gateway systems.
-        </p>
-      </div>
-
-      {/* Referral Code */}
-      {refCode && (
-        <div className="mb-6 flex items-center justify-between bg-blue-50/80 border border-blue-100 px-4 py-2.5 rounded-2xl text-xs">
-          <span className="text-blue-800 font-medium">
-            Referred by:{" "}
-            <strong className="font-bold text-blue-900">
-              {refCode}
-            </strong>
-          </span>
-
-          <span className="bg-blue-600 text-white font-bold text-[10px] px-2 py-0.5 rounded-full tracking-wider uppercase">
-            Applied ✓
-          </span>
-        </div>
-      )}
-
-      {/* Privy / Social Signup */}
-      <button
-        type="button"
-        onClick={() => login()}
-        disabled={isSubmitting || !ready}
-        className="w-full flex items-center justify-center gap-3 py-3.5 bg-gray-900 hover:bg-black text-white rounded-2xl font-bold transition-all active:scale-[0.98] shadow-md text-sm mb-3 disabled:opacity-50"
-      >
-        Continue with Social / Privy
-      </button>
-
-      {/* Divider */}
-      <div className="flex items-center my-6">
-        <div className="flex-1 h-px bg-gray-100" />
-
-        <span className="px-4 text-[10px] font-bold text-gray-300 uppercase tracking-widest">
-          Or credentials
-        </span>
-
-        <div className="flex-1 h-px bg-gray-100" />
-      </div>
-
-      {/* Credentials Form */}
-      <form
-        onSubmit={handleCredentialsSignup}
-        className="space-y-4 text-left"
-      >
-
-        {/* Business Name */}
+      {/* Right Multi-Step Form Panel */}
+      <div className="lg:col-span-7 p-7 sm:p-10 lg:p-12 flex flex-col justify-between">
         <div>
-          <label className="text-xs font-bold text-gray-400 uppercase ml-1 tracking-wide">
-            Business Name
-          </label>
-
-          <input
-            type="text"
-            placeholder="Paynexa Studio"
-            value={businessName}
-            onChange={(e) => setBusinessName(e.target.value)}
-            className="w-full mt-1.5 p-3.5 rounded-xl border border-gray-100 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all text-sm font-medium text-gray-800"
-            required
-            disabled={isSubmitting}
-          />
-        </div>
-
-        {/* Email */}
-        <div>
-          <label className="text-xs font-bold text-gray-400 uppercase ml-1 tracking-wide">
-            Email Address
-          </label>
-
-          <input
-            type="email"
-            placeholder="merchant@example.com"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="w-full mt-1.5 p-3.5 rounded-xl border border-gray-100 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all text-sm font-medium text-gray-800"
-            required
-            disabled={isSubmitting}
-          />
-        </div>
-
-        {/* Password */}
-        <div>
-          <label className="text-xs font-bold text-gray-400 uppercase ml-1 tracking-wide">
-            Password
-          </label>
-
-          <div className="relative mt-1.5">
-            <input
-              type={showPassword ? "text" : "password"}
-              placeholder="••••••••"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full p-3.5 pr-14 rounded-xl border border-gray-100 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all text-sm font-medium text-gray-800"
-              required
-              disabled={isSubmitting}
-              minLength={8}
-            />
-
-            <button
-              type="button"
-              onClick={() => setShowPassword(!showPassword)}
-              disabled={isSubmitting}
-              className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-400 hover:text-blue-600 uppercase tracking-wider transition-colors disabled:opacity-50"
-            >
-              {showPassword ? "Hide" : "Show"}
-            </button>
-          </div>
-
-          {/* Password Strength */}
-          {password && (
-            <div className="mt-2 px-1">
-              <div className="flex justify-between items-center mb-1">
-                <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wide">
-                  Strength
+          <div className="mb-7">
+            <div className="flex lg:hidden items-center justify-between mb-4">
+              <Link href="/" className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-slate-900 flex items-center justify-center">
+                  <span className="text-base font-black text-white">P</span>
+                </div>
+                <span className="text-lg font-black tracking-tight text-slate-900">
+                  Paynexa
                 </span>
-
-                <span className="text-[10px] font-black uppercase text-gray-500">
-                  {passwordFeedback.label}
-                </span>
-              </div>
-
-              <div className="h-1.5 w-full bg-gray-100 rounded-full overflow-hidden flex gap-0.5">
-                <div
-                  className={`h-full flex-1 transition-all duration-300 ${
-                    passwordFeedback.score >= 1
-                      ? passwordFeedback.color
-                      : "bg-gray-100"
-                  }`}
-                />
-
-                <div
-                  className={`h-full flex-1 transition-all duration-300 ${
-                    passwordFeedback.score >= 2
-                      ? passwordFeedback.color
-                      : "bg-gray-100"
-                  }`}
-                />
-
-                <div
-                  className={`h-full flex-1 transition-all duration-300 ${
-                    passwordFeedback.score >= 3
-                      ? passwordFeedback.color
-                      : "bg-gray-100"
-                  }`}
-                />
-
-                <div
-                  className={`h-full flex-1 transition-all duration-300 ${
-                    passwordFeedback.score >= 4
-                      ? passwordFeedback.color
-                      : "bg-gray-100"
-                  }`}
-                />
-              </div>
+              </Link>
+              <span className="text-xs font-extrabold text-blue-600">
+                Step {step} of 4
+              </span>
             </div>
-          )}
+
+            <div className="grid grid-cols-4 gap-1.5 mb-5">
+              {STEPS.map((item) => (
+                <div
+                  key={item.id}
+                  className={`h-1.5 rounded-full transition-all duration-300 ${
+                    step >= item.id ? "bg-blue-600" : "bg-slate-100"
+                  }`}
+                />
+              ))}
+            </div>
+
+            <p className="text-[11px] font-bold uppercase tracking-widest text-blue-600">
+              Step {step} of 4 · {STEPS[step - 1].title}
+            </p>
+            <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight mt-1">
+              {step === 1 && "Tell us about your business"}
+              {step === 2 && "Location, timezone & language"}
+              {step === 3 && "Account & security"}
+              {step === 4 && "Review & create account"}
+            </h1>
+            <p className="text-sm text-slate-500 mt-1">
+              {step === 1 && "Choose your merchant brand name and primary category."}
+              {step === 2 && "Auto-detected from your browser—adjust anything before continuing."}
+              {step === 3 && "Enter your login email and create a strong password."}
+              {step === 4 && "Verify your profile details before launching your dashboard."}
+            </p>
+          </div>
+
+          <form onSubmit={handleCredentialsSignup} className="space-y-5">
+            {/* STEP 1: BUSINESS */}
+            {step === 1 && (
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                    Business Name
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Paynexa Studio"
+                    value={businessName}
+                    onChange={(e) => setBusinessName(e.target.value)}
+                    className="w-full px-4 py-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-blue-600 focus:ring-4 focus:ring-blue-600/10 outline-none transition-all text-sm font-medium text-slate-900"
+                    disabled={isSubmitting}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                    Business Category
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {BUSINESS_CATEGORIES.map((category) => {
+                      const selected = businessCategory === category
+                      return (
+                        <button
+                          key={category}
+                          type="button"
+                          onClick={() => setBusinessCategory(category)}
+                          className={`p-3.5 rounded-2xl border text-left transition-all ${
+                            selected
+                              ? "border-blue-600 bg-blue-50/70 ring-2 ring-blue-600/15"
+                              : "border-slate-200 bg-slate-50 hover:bg-white"
+                          }`}
+                        >
+                          <p className="text-xs font-black text-slate-900">{category}</p>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* STEP 2: LOCATION, TIMEZONE, LANGUAGE & CURRENCY */}
+            {step === 2 && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                      Country
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Nigeria"
+                      value={country}
+                      onChange={(e) => setCountry(e.target.value)}
+                      className="w-full px-4 py-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-blue-600 focus:ring-4 focus:ring-blue-600/10 outline-none transition-all text-sm font-medium text-slate-900"
+                      disabled={isSubmitting}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                      City / State
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Lagos"
+                      value={city}
+                      onChange={(e) => setCity(e.target.value)}
+                      className="w-full px-4 py-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-blue-600 focus:ring-4 focus:ring-blue-600/10 outline-none transition-all text-sm font-medium text-slate-900"
+                      disabled={isSubmitting}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                      Timezone
+                    </label>
+                    <input
+                      type="text"
+                      list="paynexa-timezones"
+                      value={timezone}
+                      onChange={(e) => setTimezone(e.target.value)}
+                      placeholder="Africa/Lagos"
+                      className="w-full px-4 py-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-blue-600 focus:ring-4 focus:ring-blue-600/10 outline-none transition-all text-sm font-medium text-slate-900"
+                      disabled={isSubmitting}
+                    />
+                    <datalist id="paynexa-timezones">
+                      {COMMON_TIMEZONES.map((tz) => (
+                        <option key={tz} value={tz} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                      Preferred Language
+                    </label>
+                    <select
+                      value={language}
+                      onChange={(e) => setLanguage(e.target.value)}
+                      className="w-full px-4 py-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-blue-600 focus:ring-4 focus:ring-blue-600/10 outline-none transition-all text-sm font-medium text-slate-900"
+                      disabled={isSubmitting}
+                    >
+                      {LANGUAGES.map((lang) => (
+                        <option key={lang.code} value={lang.code}>
+                          {lang.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                      Billing Currency
+                    </label>
+                    <select
+                      value={defaultCurrency}
+                      onChange={(e) => setDefaultCurrency(e.target.value)}
+                      className="w-full px-4 py-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-blue-600 focus:ring-4 focus:ring-blue-600/10 outline-none transition-all text-sm font-medium text-slate-900"
+                      disabled={isSubmitting}
+                    >
+                      {CURRENCIES.map((curr) => (
+                        <option key={curr} value={curr}>
+                          {curr}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        Referral Code (Optional)
+                      </label>
+                      {activeReferral && (
+                        <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-bold uppercase">
+                          Applied
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      placeholder="PARTNER2026"
+                      value={manualRefInput}
+                      onChange={(e) => setManualRefInput(e.target.value.toUpperCase())}
+                      className="w-full px-4 py-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-blue-600 focus:ring-4 focus:ring-blue-600/10 outline-none transition-all text-sm font-semibold uppercase text-slate-900"
+                      disabled={isSubmitting}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* STEP 3: ACCOUNT & SECURITY */}
+            {step === 3 && (
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                    Email Address
+                  </label>
+                  <input
+                    type="email"
+                    placeholder="merchant@example.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className="w-full px-4 py-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-blue-600 focus:ring-4 focus:ring-blue-600/10 outline-none transition-all text-sm font-medium text-slate-900"
+                    disabled={isSubmitting}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                    Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? "text" : "password"}
+                      placeholder="At least 8 characters"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full px-4 py-3.5 pr-16 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-blue-600 focus:ring-4 focus:ring-blue-600/10 outline-none transition-all text-sm font-medium text-slate-900"
+                      disabled={isSubmitting}
+                      minLength={8}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      disabled={isSubmitting}
+                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[11px] font-bold uppercase tracking-wider text-slate-400 hover:text-blue-600 transition-colors"
+                    >
+                      {showPassword ? "Hide" : "Show"}
+                    </button>
+                  </div>
+
+                  {password && (
+                    <div className="mt-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-bold">
+                        <span className="text-slate-400 uppercase tracking-wider">Strength</span>
+                        <span className={passwordFeedback.textColor}>{passwordFeedback.label}</span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5 h-1.5">
+                        {[1, 2, 3, 4].map((bar) => (
+                          <div
+                            key={bar}
+                            className={`rounded-full transition-all duration-300 ${
+                              passwordFeedback.score >= bar
+                                ? passwordFeedback.barColor
+                                : "bg-slate-100"
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Confirm Password
+                    </label>
+                    {confirmPassword.length > 0 && (
+                      <span
+                        className={`text-[11px] font-bold ${
+                          passwordsMatch ? "text-emerald-600" : "text-rose-600"
+                        }`}
+                      >
+                        {passwordsMatch ? "Matches" : "Does not match"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showConfirmPassword ? "text" : "password"}
+                      placeholder="Re-enter password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      className={`w-full px-4 py-3.5 pr-16 rounded-xl border bg-slate-50 focus:bg-white focus:ring-4 outline-none transition-all text-sm font-medium text-slate-900 ${
+                        confirmPassword
+                          ? passwordsMatch
+                            ? "border-emerald-300 focus:border-emerald-500 focus:ring-emerald-500/10"
+                            : "border-rose-300 focus:border-rose-500 focus:ring-rose-500/10"
+                          : "border-slate-200 focus:border-blue-600 focus:ring-blue-600/10"
+                      }`}
+                      disabled={isSubmitting}
+                      minLength={8}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                      disabled={isSubmitting}
+                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[11px] font-bold uppercase tracking-wider text-slate-400 hover:text-blue-600 transition-colors"
+                    >
+                      {showConfirmPassword ? "Hide" : "Show"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* STEP 4: REVIEW */}
+            {step === 4 && (
+              <div className="space-y-4">
+                <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-5 space-y-2.5 text-sm">
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-slate-500 font-medium">Business Name</span>
+                    <span className="font-bold text-slate-900">{businessName || "—"}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-slate-500 font-medium">Category</span>
+                    <span className="font-bold text-blue-600 text-xs">{businessCategory}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-slate-500 font-medium">Location</span>
+                    <span className="font-bold text-slate-900">
+                      {[city, country].filter(Boolean).join(", ") || "—"}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-slate-500 font-medium">Timezone</span>
+                    <span className="font-bold text-slate-900">{timezone}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-slate-500 font-medium">Language & Currency</span>
+                    <span className="font-bold text-slate-900">
+                      {languageLabel} · {defaultCurrency}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-slate-500 font-medium">Email</span>
+                    <span className="font-bold text-slate-900">{email || "—"}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-slate-500 font-medium">Referral Code</span>
+                    <span className="font-bold text-slate-900">{activeReferral || "None"}</span>
+                  </div>
+                </div>
+
+                <label className="flex items-start gap-3 p-4 rounded-2xl border border-slate-200 bg-white cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={acceptedTerms}
+                    onChange={(e) => setAcceptedTerms(e.target.checked)}
+                    disabled={isSubmitting}
+                    className="mt-0.5 w-4 h-4 accent-blue-600 rounded"
+                  />
+                  <span className="text-xs text-slate-600 leading-relaxed">
+                    I agree to Paynexa&apos;s{" "}
+                    <Link href="/terms" className="text-blue-600 font-semibold underline">
+                      Terms of Service
+                    </Link>{" "}
+                    and{" "}
+                    <Link href="/privacy" className="text-blue-600 font-semibold underline">
+                      Privacy Policy
+                    </Link>
+                    .
+                  </span>
+                </label>
+              </div>
+            )}
+
+            {errorMessage && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold text-center"
+              >
+                {errorMessage}
+              </div>
+            )}
+
+            {successMessage && (
+              <div
+                role="status"
+                className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold text-center"
+              >
+                {successMessage}
+              </div>
+            )}
+
+            <div className="flex items-center gap-3 pt-2">
+              {step > 1 && (
+                <button
+                  type="button"
+                  onClick={handlePrevStep}
+                  disabled={isSubmitting}
+                  className="px-5 py-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-bold transition-colors disabled:opacity-50"
+                >
+                  Back
+                </button>
+              )}
+
+              {step < 4 ? (
+                <button
+                  type="button"
+                  onClick={handleNextStep}
+                  disabled={isSubmitting}
+                  className="flex-1 py-3.5 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold shadow-lg shadow-blue-600/20 transition-all active:scale-[0.99]"
+                >
+                  Continue to {STEPS[step].title}
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={isSubmitting || !acceptedTerms}
+                  className="flex-1 py-3.5 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold shadow-lg shadow-blue-600/20 transition-all active:scale-[0.99] disabled:bg-slate-300 disabled:shadow-none disabled:cursor-not-allowed"
+                >
+                  {isSubmitting ? "Creating Account..." : "Create Merchant Account"}
+                </button>
+              )}
+            </div>
+          </form>
         </div>
 
-        {/* Confirm Password */}
-        <div>
-          <label className="text-xs font-bold text-gray-400 uppercase ml-1 tracking-wide">
-            Confirm Password
-          </label>
-
-          <div className="relative mt-1.5">
-            <input
-              type={showConfirmPassword ? "text" : "password"}
-              placeholder="••••••••"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              className={`w-full p-3.5 pr-14 rounded-xl border bg-gray-50 focus:bg-white focus:ring-2 outline-none transition-all text-sm font-medium text-gray-800 ${
-                confirmPassword
-                  ? password === confirmPassword
-                    ? "border-green-200 focus:ring-green-500/20 focus:border-green-500"
-                    : "border-red-200 focus:ring-red-500/20 focus:border-red-500"
-                  : "border-gray-100 focus:ring-blue-500/20 focus:border-blue-500"
-              }`}
-              required
-              disabled={isSubmitting}
-              minLength={8}
-            />
-
-            <button
-              type="button"
-              onClick={() =>
-                setShowConfirmPassword(!showConfirmPassword)
-              }
-              disabled={isSubmitting}
-              className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-400 hover:text-blue-600 uppercase tracking-wider transition-colors disabled:opacity-50"
-            >
-              {showConfirmPassword ? "Hide" : "Show"}
-            </button>
-          </div>
+        <div className="mt-8 pt-6 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+          <p>
+            Already have an account?{" "}
+            <Link href="/login" className="text-blue-600 font-bold hover:underline">
+              Log in
+            </Link>
+          </p>
+          <p className="text-[11px] text-slate-400">
+            Step-by-step merchant onboarding
+          </p>
         </div>
-
-        {/* Error */}
-        {errorMessage && (
-          <div className="p-4 bg-red-50 text-red-600 rounded-xl text-xs font-medium border border-red-100 text-center">
-            {errorMessage}
-          </div>
-        )}
-
-        {/* Submit */}
-        <button
-          type="submit"
-          disabled={isSubmitting}
-          className="w-full mt-4 py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-sm transition-all shadow-lg shadow-blue-100 disabled:bg-gray-300 disabled:cursor-not-allowed active:scale-[0.99]"
-        >
-          {isSubmitting
-            ? "Creating Account..."
-            : "Create Merchant Account"}
-        </button>
-      </form>
-
-      {/* Login */}
-      <div className="mt-6 text-center text-xs text-gray-400">
-        Already have an account?{" "}
-        <Link
-          href="/login"
-          className="text-blue-600 font-bold hover:underline"
-        >
-          Log in
-        </Link>
       </div>
-
-      {/* Terms */}
-      <p className="mt-6 text-[10px] text-gray-400 text-center px-4 leading-normal">
-        By signing up, you agree to Paynexa&apos;s{" "}
-        <Link
-          href="/terms"
-          className="text-gray-500 underline mx-0.5"
-        >
-          Terms
-        </Link>{" "}
-        and{" "}
-        <Link
-          href="/privacy"
-          className="text-gray-500 underline ml-0.5"
-        >
-          Privacy Policy
-        </Link>
-        .
-      </p>
     </div>
   )
 }
 
 export default function SignupPage() {
   return (
-    <main className="min-h-screen w-full flex items-center justify-center bg-slate-50 px-4 py-12">
+    <main className="min-h-dvh w-full flex items-center justify-center bg-slate-50 px-4 py-10">
       <Suspense
         fallback={
-          <div className="max-w-md w-full bg-white rounded-[2.5rem] p-10 text-center border border-gray-100 shadow-xl">
-            <div className="w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-
-            <p className="text-sm font-medium text-gray-400">
+          <div className="max-w-md w-full bg-white rounded-[2rem] p-10 text-center border border-slate-200 shadow-xl">
+            <div className="w-9 h-9 border-4 border-blue-600/20 border-t-blue-600 rounded-full animate-spin mx-auto mb-4" />
+            <p className="text-sm font-semibold text-slate-500">
               Loading signup portal...
             </p>
           </div>

@@ -10,27 +10,27 @@ export default function CreatePlan() {
   const { address, isConnected } = useAccount()
   const { data: session, status } = useSession()
   const router = useRouter()
-  
-  // 🎛️ Mode switch state: 'testnet' defaults merchants safely out of live environments
-  const [billingMode, setBillingMode] = useState<'testnet' | 'production'>('testnet')
-  
-  // State for USDT, Webhook, and File Tracking
-  const [formData, setFormData] = useState({ 
-    title: '', 
-    price: '', 
+
+  // Backend type kept as 'testnet' | 'production'; UI is locked to 'testnet' until mainnet launch
+  const [billingMode] = useState<'testnet' | 'production'>('testnet')
+
+  const [formData, setFormData] = useState({
+    title: '',
+    price: '',
     interval: 'monthly',
-    webhookUrl: '' 
+    webhookUrl: '',
   })
-  
+
   const [logoFile, setLogoFile] = useState<File | null>(null)
   const [logoPreview, setLogoPreview] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [generatedLink, setGeneratedLink] = useState('')
+  const [copied, setCopied] = useState(false)
 
   // Redirect to login if Google session is missing
   useEffect(() => {
-    if (status === "unauthenticated") {
-      router.push("/login")
+    if (status === 'unauthenticated') {
+      router.push('/login')
     }
   }, [status, router])
 
@@ -42,32 +42,40 @@ export default function CreatePlan() {
   }, [logoPreview])
 
   // Validation Logic
-  const isFormValid = 
-    formData.title.trim() !== '' && 
-    Number(formData.price) > 0 && 
-    formData.webhookUrl.trim().startsWith('http');
+  const priceNumber = Number(formData.price)
+  const isFormValid =
+    formData.title.trim() !== '' &&
+    priceNumber > 0 &&
+    formData.webhookUrl.trim().startsWith('http')
 
-  const canDeploy = isFormValid && isConnected && !loading;
+  const canDeploy = isFormValid && isConnected && !loading
+
+  // Fee Breakdown Calculations
+  const platformFee = priceNumber > 0 ? priceNumber * 0.015 : 0
+  const netEarnings = priceNumber > 0 ? priceNumber * 0.985 : 0
 
   // Handle Logo Input Changes
   const handleLogoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0]
       setLogoFile(file)
-      
-      // Generate a client-side preview URL
       if (logoPreview) URL.revokeObjectURL(logoPreview)
       setLogoPreview(URL.createObjectURL(file))
     }
   }
 
+  const handleCopyLink = () => {
+    navigator.clipboard.writeText(generatedLink)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 2000)
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!canDeploy) return; 
-    
+    if (!canDeploy) return
+
     setLoading(true)
     try {
-      // Use FormData to allow combined text and file payload transfers
       const submitData = new FormData()
       submitData.append('title', formData.title)
       submitData.append('price', formData.price)
@@ -75,41 +83,39 @@ export default function CreatePlan() {
       submitData.append('webhookUrl', formData.webhookUrl)
       submitData.append('businessAddress', address as string)
       submitData.append('currency', 'USDT')
-      submitData.append('mode', billingMode) // 🚀 Injected: Sends 'testnet' or 'production' configuration directly to backend mongo/postgres models
-      
+      submitData.append('mode', billingMode) // Always sends 'testnet' while mainnet UI is hidden
+
       if (logoFile) {
         submitData.append('logo', logoFile)
       }
 
       const res = await fetch('/api/plans', {
         method: 'POST',
-        // Note: Headers must NOT specify Content-Type; the browser auto-appends boundary tokens for FormData
         body: submitData,
       })
-      
+
       if (res.ok) {
-        const result = await res.json();
-        const planId = result.data._id;
-        const link = `${window.location.origin}/checkout/${planId}`;
-        setGeneratedLink(link);
+        const result = await res.json()
+        const planId = result.data._id
+        const link = `${window.location.origin}/checkout/${planId}`
+        setGeneratedLink(link)
       } else {
-        const errorData = await res.json();
-        alert(`Error: ${errorData.message || "Failed to create plan"}`);
+        const errorData = await res.json()
+        alert(`Error: ${errorData.message || 'Failed to create plan'}`)
       }
     } catch (err) {
       console.error(err)
-      alert("An error occurred while deploying the plan.");
+      alert('An error occurred while deploying the plan.')
     } finally {
       setLoading(false)
     }
   }
 
-  // Show loading state while checking authentication
-  if (status === "loading") {
+  if (status === 'loading') {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50">
-        <div className="w-10 h-10 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mb-4"></div>
-        <p className="text-sm font-bold text-gray-500 uppercase tracking-widest">Verifying Session...</p>
+      <div className="min-h-dvh flex flex-col items-center justify-center bg-slate-50 px-4">
+        <div className="w-10 h-10 border-4 border-blue-600/20 border-t-blue-600 rounded-full animate-spin mb-4" />
+        <p className="text-sm font-semibold text-slate-600">Verifying session...</p>
       </div>
     )
   }
@@ -117,219 +123,297 @@ export default function CreatePlan() {
   if (!session) return null
 
   return (
-    <main className="min-h-dvh w-full flex items-center justify-center bg-slate-50 px-4 py-12 font-sans">
-      <div className="max-w-md w-full bg-white rounded-[2.5rem] shadow-[0_20px_50px_rgba(0,0,0,0.04)] border border-gray-100 p-10 relative overflow-hidden">
-        
-        <div className="absolute top-0 right-0 w-32 h-32 bg-blue-50 rounded-full -mr-16 -mt-16 blur-3xl opacity-50" />
+    <main className="min-h-dvh bg-slate-50 flex flex-col items-center justify-center p-4 sm:p-6 lg:p-10 font-sans relative overflow-hidden">
+      {/* Subtle Ambient Background */}
+      <div className="pointer-events-none fixed inset-0 overflow-hidden">
+        <div className="absolute -top-32 -left-32 w-96 h-96 rounded-full bg-blue-200/40 blur-3xl" />
+        <div className="absolute -bottom-32 -right-32 w-96 h-96 rounded-full bg-indigo-200/40 blur-3xl" />
+      </div>
 
-        <div className="text-center mb-8 relative">
-          <Link href="/dashboard" className="inline-flex items-center justify-center mb-6 hover:scale-110 transition-transform">
-            <div className="w-12 h-12 bg-blue-600 rounded-xl flex items-center justify-center shadow-lg shadow-blue-200">
-              <span className="text-xl font-bold text-white">P</span>
-            </div>
+      {/* Top Bar */}
+      <div className="relative z-10 w-full max-w-5xl mb-5 flex items-center justify-between px-1">
+        <Link href="/dashboard" className="flex items-center gap-2.5 group">
+          <div className="w-8 h-8 rounded-xl bg-slate-900 flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform">
+            <span className="text-white font-black text-sm">P</span>
+          </div>
+          <span className="font-extrabold text-slate-900 tracking-tight text-base">Paynexa</span>
+        </Link>
+
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold">
+            <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+            Test Mode · Base Sepolia
+          </div>
+          <Link
+            href="/dashboard"
+            className="hidden sm:inline-flex items-center text-xs font-bold text-slate-600 hover:text-slate-900 px-3 py-1.5 rounded-full bg-white border border-slate-200 transition-colors"
+          >
+            Back to Dashboard
           </Link>
-          <h1 className="text-2xl font-black text-gray-900 tracking-tight">Create USDT Plan</h1>
-          <p className="text-gray-500 mt-2 text-sm font-medium">Set up your stablecoin subscription tier</p>
         </div>
+      </div>
 
-        {/* 🎛️ REUSABLE WORKSPACE TOGGLE (TEST ENVIRONMENT CONTROL DEPLOYED HERE) */}
-        <div className="mb-6 bg-gray-100 p-1 rounded-2xl flex items-center gap-1 border border-gray-200 relative z-10">
-          <button
-            type="button"
-            onClick={() => setBillingMode('testnet')}
-            className={`flex-1 py-3 text-xs font-black rounded-xl transition-all ${
-              billingMode === 'testnet' 
-                ? 'bg-amber-500 text-white shadow-md shadow-amber-100' 
-                : 'text-gray-500 hover:text-gray-800'
-            }`}
-          >
-            🧪 Test Mode (Sepolia)
-          </button>
-          <button
-            type="button"
-            onClick={() => setBillingMode('production')}
-            className={`flex-1 py-3 text-xs font-black rounded-xl transition-all ${
-              billingMode === 'production' 
-                ? 'bg-green-600 text-white shadow-md shadow-green-100' 
-                : 'text-gray-500 hover:text-gray-800'
-            }`}
-          >
-            🚀 Live Mode (Mainnet)
-          </button>
-        </div>
+      {/* Main Split Card */}
+      <div className="relative z-10 w-full max-w-5xl bg-white rounded-[2rem] shadow-[0_20px_60px_-15px_rgba(15,23,42,0.12)] border border-slate-200/80 overflow-hidden grid grid-cols-1 lg:grid-cols-12">
+        {/* LEFT PANEL: Live Plan Preview & Earnings Breakdown */}
+        <section className="lg:col-span-5 bg-slate-900 text-white p-8 sm:p-10 flex flex-col justify-between relative overflow-hidden">
+          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(59,130,246,0.22),transparent_55%)]" />
 
-        <form onSubmit={handleSubmit} className="space-y-5 relative">
-          
-          {/* LOGO UPLOAD COMPONENT BLOCK */}
-          <div className="space-y-1">
-            <label className="text-[11px] font-bold text-gray-400 uppercase ml-1 tracking-widest">Brand Logo (Optional)</label>
-            <div className="flex items-center gap-4 bg-gray-50 p-4 border border-gray-200 rounded-2xl transition-all">
-              <div className="relative w-14 h-14 rounded-xl bg-slate-200 border border-slate-300 flex items-center justify-center overflow-hidden flex-shrink-0">
+          <div className="relative z-10">
+            <p className="text-xs font-bold uppercase tracking-widest text-blue-300 mb-6">
+              Live Checkout Preview
+            </p>
+
+            {/* Preview Header */}
+            <div className="flex items-center gap-4 mb-8">
+              <div className="w-14 h-14 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center overflow-hidden flex-shrink-0">
                 {logoPreview ? (
-                  <img src={logoPreview} alt="Preview" className="w-full h-full object-contain" />
+                  <img src={logoPreview} alt="Plan logo preview" className="w-full h-full object-cover" />
                 ) : (
-                  <svg className="w-6 h-6 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 002-2H4a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                  </svg>
+                  <span className="text-white font-black text-2xl uppercase">
+                    {formData.title.trim() ? formData.title.trim().charAt(0) : 'P'}
+                  </span>
                 )}
               </div>
-              <div className="flex-1 text-left">
-                <label htmlFor="logo-file" className="inline-block bg-white border border-gray-200 hover:border-blue-500 hover:text-blue-600 rounded-xl px-4 py-2 text-xs font-bold cursor-pointer transition-all shadow-sm">
-                  Choose Image
-                </label>
-                <input 
-                  id="logo-file"
-                  type="file" 
-                  accept="image/*"
-                  className="hidden" 
-                  onChange={handleLogoChange}
-                />
-                <p className="text-[10px] text-gray-400 mt-1 font-medium">Square PNG or JPEG max 2MB</p>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-slate-400">Subscription Plan</p>
+                <h2 className="text-xl font-extrabold tracking-tight text-white truncate">
+                  {formData.title.trim() || 'Untitled Plan'}
+                </h2>
               </div>
             </div>
-          </div>
 
-          <div className="space-y-1">
-            <label className="text-[11px] font-bold text-gray-400 uppercase ml-1 tracking-widest">Plan Name</label>
-            <input 
-              required
-              className="w-full p-4 bg-gray-50 border border-gray-200 rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm font-medium" 
-              placeholder="e.g. Premium SaaS Access" 
-              value={formData.title}
-              onChange={e => setFormData({...formData, title: e.target.value})}
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-[11px] font-bold text-gray-400 uppercase ml-1 tracking-widest">Pricing (USDT)</label>
-            <div className="relative">
-              <input 
-                required
-                type="number"
-                step="0.01"
-                className="w-full p-4 bg-gray-50 border border-gray-200 rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm pl-10 font-bold" 
-                placeholder="29.99" 
-                value={formData.price}
-                onChange={e => setFormData({...formData, price: e.target.value})}
-              />
-              <span className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400 text-sm font-bold">$</span>
-            </div>
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-[11px] font-bold text-gray-400 uppercase ml-1 tracking-widest">Billing Cycle</label>
-            <div className="relative">
-              <select 
-                className="w-full p-4 bg-gray-50 border border-gray-200 rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm appearance-none cursor-pointer font-medium"
-                value={formData.interval}
-                onChange={e => setFormData({...formData, interval: e.target.value})}
-              >
-                <option value="hourly">Hourly (Dev Testing)</option>
-                <option value="daily">Daily Billing</option>
-                <option value="monthly">Monthly Billing</option>
-                <option value="yearly">Yearly Billing</option>
-              </select>
-              <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-gray-400">
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-[11px] font-bold text-gray-400 uppercase ml-1 tracking-widest">Webhook Notification URL</label>
-            <input 
-              required
-              type="url"
-              className="w-full p-4 bg-gray-50 border border-gray-200 rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm font-medium" 
-              placeholder="https://your-api.com/webhooks" 
-              value={formData.webhookUrl}
-              onChange={e => setFormData({...formData, webhookUrl: e.target.value})}
-            />
-          </div>
-
-          {Number(formData.price) > 0 && (
-            <div className="bg-blue-50/50 p-5 rounded-2xl border border-blue-100 mb-6">
-              <div className="flex justify-between text-[11px] font-bold uppercase tracking-widest text-gray-400 mb-2">
-                <span>Payment Breakdown</span>
-              </div>
-              
-              <div className="space-y-2">
-                <div className="flex justify-between text-sm">
-                  <span className="text-gray-600">Customer pays:</span>
-                  <span className="font-bold text-gray-900">${formData.price} USDT</span>
-                </div>
-                
-                <div className="flex justify-between text-sm">
-                  <span className="text-gray-600">Platform fee (1.5%):</span>
-                  <span className="font-bold text-red-500">-${(Number(formData.price) * 0.015).toFixed(2)} USDT</span>
-                </div>
-                
-                <div className="pt-2 border-t border-blue-100 flex justify-between">
-                  <span className="font-bold text-blue-600">Your net earnings:</span>
-                  <span className="font-black text-blue-600 text-lg">
-                    ${(Number(formData.price) * 0.985).toFixed(2)} USDT
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
-
-          <button 
-            type="submit"
-            disabled={!canDeploy}
-            className={`w-full py-4 rounded-2xl font-bold transition-all active:scale-[0.98] shadow-lg mt-2 text-white
-              ${canDeploy 
-                ? billingMode === 'production' 
-                  ? 'bg-green-600 hover:bg-green-700 shadow-green-100 cursor-pointer' 
-                  : 'bg-blue-600 hover:bg-blue-700 shadow-blue-100 cursor-pointer'
-                : 'bg-gray-300 cursor-not-allowed shadow-none'
-              }`}
-          >
-            {loading 
-              ? 'Deploying to Chain...' 
-              : billingMode === 'production' 
-                ? 'Deploy Live USDT Plan' 
-                : 'Deploy Test USDT Plan'
-            }
-          </button>
-
-          {generatedLink && (
-            <div className="mt-6 p-4 bg-green-50 rounded-2xl border border-green-100 animate-in fade-in slide-in-from-bottom-4 duration-500">
-              <p className="text-[10px] font-bold text-green-600 uppercase tracking-widest mb-2">
-                {billingMode === 'production' ? '🚀 Live Checkout Link Generated!' : '🧪 Test Checkout Link Generated!'}
+            {/* Price Callout */}
+            <div className="pb-8 border-b border-white/10">
+              <p className="text-xs font-medium text-slate-400 uppercase tracking-wider mb-2">
+                Customer Price
               </p>
-              <div className="flex items-center gap-2">
-                <input 
-                  readOnly 
-                  value={generatedLink}
-                  className="flex-1 bg-white p-2.5 text-[11px] font-mono border border-green-200 rounded-lg text-gray-600 outline-none"
-                />
-                <button 
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(generatedLink);
-                    alert("Copied to clipboard!");
-                  }}
-                  className="p-2.5 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors"
-                >
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                  </svg>
-                </button>
+              <div className="flex items-baseline gap-2 flex-wrap">
+                <span className="text-5xl font-black tracking-tight text-white">
+                  {priceNumber > 0 ? formData.price : '0.00'}
+                </span>
+                <span className="text-xl font-bold text-blue-400">USDT</span>
+                <span className="text-sm font-medium text-slate-400">/ {formData.interval}</span>
               </div>
             </div>
-          )}
-        </form>
 
-        <div className="mt-8 pt-6 border-t border-gray-100 flex items-center justify-between">
-          <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">Merchant Wallet</span>
-          <div className="flex items-center gap-1.5 bg-gray-50 px-3 py-1 rounded-full border border-gray-100">
-            <div className={`w-1.5 h-1.5 rounded-full ${address ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
-            <span className="text-[10px] font-mono text-gray-500 font-bold">
-              {address ? `${address.slice(0, 6)}...${address.slice(-4)}` : 'Not Connected'}
-            </span>
+            {/* Fee Breakdown */}
+            <div className="py-6 space-y-4 text-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Customer pays</span>
+                <span className="font-semibold text-white">
+                  ${priceNumber > 0 ? priceNumber.toFixed(2) : '0.00'} USDT
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Platform fee (1.5%)</span>
+                <span className="font-semibold text-rose-400">
+                  -${platformFee.toFixed(2)} USDT
+                </span>
+              </div>
+              <div className="pt-4 border-t border-white/10 flex items-center justify-between">
+                <span className="font-semibold text-slate-200">Your net earnings</span>
+                <span className="font-black text-emerald-400 text-xl">
+                  ${netEarnings.toFixed(2)} USDT
+                </span>
+              </div>
+            </div>
           </div>
-        </div>
+
+          {/* Merchant Wallet Status Footer */}
+          <div className="relative z-10 mt-8 pt-6 border-t border-white/10 flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+              Payout Wallet
+            </span>
+            <div className="flex items-center gap-2 bg-white/10 px-3 py-1.5 rounded-full border border-white/10">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  address ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'
+                }`}
+              />
+              <span className="text-xs font-mono text-slate-200 font-semibold">
+                {address ? `${address.slice(0, 6)}...${address.slice(-4)}` : 'Not Connected'}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* RIGHT PANEL: Plan Creation Form */}
+        <section className="lg:col-span-7 p-8 sm:p-10 lg:p-12 bg-white">
+          <div className="mb-8">
+            <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+              Create USDT Plan
+            </h1>
+            <p className="text-sm text-slate-500 mt-1">
+              Configure your subscription tier on Base Sepolia testnet.
+            </p>
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-6">
+            {/* Brand Logo Upload */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                Brand Logo (Optional)
+              </label>
+              <div className="flex items-center gap-4 bg-slate-50 p-4 border border-slate-200/80 rounded-2xl">
+                <div className="relative w-14 h-14 rounded-xl bg-white border border-slate-200 flex items-center justify-center overflow-hidden flex-shrink-0">
+                  {logoPreview ? (
+                    <img src={logoPreview} alt="Preview" className="w-full h-full object-cover" />
+                  ) : (
+                    <svg className="w-6 h-6 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                    </svg>
+                  )}
+                </div>
+                <div className="flex-1">
+                  <label
+                    htmlFor="logo-file"
+                    className="inline-block bg-white border border-slate-200 hover:border-blue-500 hover:text-blue-600 rounded-xl px-4 py-2 text-xs font-bold text-slate-700 cursor-pointer transition-all shadow-sm"
+                  >
+                    {logoFile ? 'Change Image' : 'Upload Image'}
+                  </label>
+                  <input
+                    id="logo-file"
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={handleLogoChange}
+                  />
+                  <p className="text-[11px] text-slate-400 mt-1.5">
+                    {logoFile ? logoFile.name : 'Square PNG or JPEG, max 2MB'}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Plan Name */}
+            <div className="space-y-2">
+              <label htmlFor="plan-title" className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                Plan Name
+              </label>
+              <input
+                id="plan-title"
+                required
+                className="w-full px-4 py-3.5 bg-white border border-slate-200 rounded-xl focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 outline-none transition-all text-sm font-medium text-slate-900 placeholder:text-slate-400"
+                placeholder="e.g. Premium SaaS Access"
+                value={formData.title}
+                onChange={e => setFormData({ ...formData, title: e.target.value })}
+              />
+            </div>
+
+            {/* Price & Billing Cycle Side-by-Side */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <label htmlFor="plan-price" className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Pricing (USDT)
+                </label>
+                <div className="relative">
+                  <input
+                    id="plan-price"
+                    required
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    className="w-full pl-9 pr-4 py-3.5 bg-white border border-slate-200 rounded-xl focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 outline-none transition-all text-sm font-bold text-slate-900 placeholder:text-slate-400"
+                    placeholder="29.99"
+                    value={formData.price}
+                    onChange={e => setFormData({ ...formData, price: e.target.value })}
+                  />
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-sm font-bold">$</span>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label htmlFor="plan-interval" className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Billing Cycle
+                </label>
+                <div className="relative">
+                  <select
+                    id="plan-interval"
+                    className="w-full px-4 py-3.5 bg-white border border-slate-200 rounded-xl focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 outline-none transition-all text-sm font-medium text-slate-900 appearance-none cursor-pointer"
+                    value={formData.interval}
+                    onChange={e => setFormData({ ...formData, interval: e.target.value })}
+                  >
+                    <option value="hourly">Hourly (Dev Testing)</option>
+                    <option value="daily">Daily Billing</option>
+                    <option value="monthly">Monthly Billing</option>
+                    <option value="yearly">Yearly Billing</option>
+                  </select>
+                  <div className="absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                    </svg>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Webhook URL */}
+            <div className="space-y-2">
+              <label htmlFor="plan-webhook" className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                Webhook Notification URL
+              </label>
+              <input
+                id="plan-webhook"
+                required
+                type="url"
+                className="w-full px-4 py-3.5 bg-white border border-slate-200 rounded-xl focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 outline-none transition-all text-sm font-medium text-slate-900 placeholder:text-slate-400"
+                placeholder="https://your-api.com/webhooks"
+                value={formData.webhookUrl}
+                onChange={e => setFormData({ ...formData, webhookUrl: e.target.value })}
+              />
+            </div>
+
+            {/* Submit Button */}
+            <button
+              type="submit"
+              disabled={!canDeploy}
+              className={`w-full py-4 px-6 rounded-xl font-bold text-base transition-all active:scale-[0.99] shadow-lg text-white flex items-center justify-center gap-2 ${
+                canDeploy
+                  ? 'bg-blue-600 hover:bg-blue-700 shadow-blue-600/25 cursor-pointer'
+                  : 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
+              }`}
+            >
+              {loading ? (
+                <>
+                  <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  Deploying Test Plan...
+                </>
+              ) : (
+                'Deploy Test USDT Plan'
+              )}
+            </button>
+
+            {!isConnected && (
+              <p className="text-center text-xs font-medium text-rose-500">
+                Connect your merchant wallet to deploy this plan.
+              </p>
+            )}
+
+            {/* Generated Checkout Link */}
+            {generatedLink && (
+              <div className="p-4 bg-emerald-50 rounded-xl border border-emerald-200 space-y-2.5">
+                <p className="text-[11px] font-bold text-emerald-700 uppercase tracking-wider">
+                  Test Checkout Link Generated
+                </p>
+                <div className="flex items-center gap-2">
+                  <input
+                    readOnly
+                    value={generatedLink}
+                    className="flex-1 bg-white px-3 py-2.5 text-xs font-mono border border-emerald-200 rounded-lg text-slate-700 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCopyLink}
+                    className="px-3.5 py-2.5 bg-emerald-600 text-white text-xs font-bold rounded-lg hover:bg-emerald-700 transition-colors flex-shrink-0"
+                  >
+                    {copied ? 'Copied!' : 'Copy'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </form>
+        </section>
       </div>
     </main>
   )

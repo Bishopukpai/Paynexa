@@ -1,4 +1,21 @@
-import mongoose, { Schema, Document } from "mongoose";
+import mongoose, { Schema, Document } from 'mongoose';
+
+export const BUSINESS_CATEGORIES = [
+  'SaaS & Software',
+  'Creator & Media',
+  'E-Commerce',
+  'Agency & Consulting',
+  'EdTech & Courses',
+  'Web3 & Gaming',
+] as const;
+
+export const SUPPORTED_LANGUAGES = ['en', 'fr', 'pt', 'es', 'ar', 'de'] as const;
+
+export const SUPPORTED_CURRENCIES = ['USDT', 'USDC', 'USD', 'EUR', 'NGN', 'GBP'] as const;
+
+export type BusinessCategory = (typeof BUSINESS_CATEGORIES)[number];
+export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
+export type SupportedCurrency = (typeof SUPPORTED_CURRENCIES)[number];
 
 export interface IBusiness extends Document {
   email?: string;
@@ -7,152 +24,167 @@ export interface IBusiness extends Document {
   walletAddress?: string;
   companyLogo?: string;
   affiliateCode?: string;
-  
-  // 🔐 Privy Auth & Flexible Provider Tracking
+  category: BusinessCategory;
+  country: string;
+  city: string;
+  timezone: string;
+  language: SupportedLanguage;
+  defaultCurrency: SupportedCurrency;
   privyId?: string;
-  provider?: "google" | "credentials" | "privy";
-
-  // 🤝 Referral Tracking Properties
+  provider?: 'google' | 'credentials' | 'privy';
   referredBy?: string | null;
   referrerId?: mongoose.Types.ObjectId | null;
-  referrerModel?: "Business" | "Affiliate" | null;
-  
-  // 🔒 Immutable Attribution Lock Attributes
+  referrerModel?: 'Business' | 'Affiliate' | null;
   attributionLocked?: boolean;
   attributionDate?: Date | null;
-
-  role: "user" | "admin";
+  role: 'user' | 'admin';
   password?: string;
   isVerified: boolean;
   verificationToken?: string;
   verificationTokenExpires?: Date;
-  status: "approved" | "suspended"; // Controls active vs suspended state
+  status: 'approved' | 'suspended';
   createdAt: Date;
   updatedAt: Date;
 }
 
 const BusinessSchema = new Schema<IBusiness>(
   {
-    // -----------------------------------------------------------------------
-    // 1. IDENTITY & UNIQUE CONSTRAINTS (Prevents Hijacking & Duplicates)
-    // -----------------------------------------------------------------------
-    email: { 
-      type: String, 
-      required: false, // Made optional so pure Web3/Social signups don't throw validation errors
-      sparse: true,   // Allows multiple null/undefined values without duplicate key errors
+    email: {
+      type: String,
+      required: false,
+      sparse: true,
       lowercase: true,
       trim: true,
-      immutable: true // Lock: Identity email cannot be altered once created
+      immutable: true,
     },
     privyId: {
       type: String,
       unique: true,
-      sparse: true,  // Essential: lets non-Privy credentials users exist without privyId collisions
+      sparse: true,
       index: true,
     },
-    provider: { 
-      type: String, 
-      enum: ["google", "credentials", "privy"],
+    provider: {
+      type: String,
+      enum: ['google', 'credentials', 'privy'],
       required: false,
-      immutable: true // Lock: Auth Provider is immutable once set
+      immutable: true,
     },
-    name: { 
-      type: String, 
-      required: true 
+    name: {
+      type: String,
+      required: true,
     },
-    image: { 
-      type: String 
+    image: {
+      type: String,
     },
-    walletAddress: { 
-      type: String, 
-      lowercase: true, 
-      index: true 
+    walletAddress: {
+      type: String,
+      lowercase: true,
+      trim: true,
+      index: true,
     },
-    companyLogo: { 
-      type: String 
+    companyLogo: {
+      type: String,
     },
-    
-    // -----------------------------------------------------------------------
-    // 2. REFERRAL & AFFILIATE ECOSYSTEM (Sparse Unique Code + Immutability)
-    // -----------------------------------------------------------------------
+    category: {
+      type: String,
+      enum: BUSINESS_CATEGORIES,
+      default: 'SaaS & Software',
+      trim: true,
+    },
+    country: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    city: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    timezone: {
+      type: String,
+      default: 'UTC',
+      trim: true,
+    },
+    language: {
+      type: String,
+      enum: SUPPORTED_LANGUAGES,
+      default: 'en',
+      lowercase: true,
+      trim: true,
+    },
+    defaultCurrency: {
+      type: String,
+      enum: SUPPORTED_CURRENCIES,
+      default: 'USDT',
+      uppercase: true,
+      trim: true,
+    },
     affiliateCode: {
       type: String,
       unique: true,
-      sparse: true, // Prevents null/undefined index collisions across merchants
+      sparse: true,
       trim: true,
     },
     referredBy: {
       type: String,
       default: null,
-      immutable: true, // Lock: Once attributed, referring code cannot be changed
+      immutable: true,
     },
     referrerId: {
       type: Schema.Types.ObjectId,
-      refPath: "referrerModel", // Dynamic reference to either Business or Affiliate model
+      refPath: 'referrerModel',
       default: null,
-      immutable: true, // Lock: Referring document ID cannot be altered post-registration
+      immutable: true,
     },
     referrerModel: {
       type: String,
-      enum: ["Business", "Affiliate"],
+      enum: ['Business', 'Affiliate'],
       default: null,
-      immutable: true, // Lock: Referrer target model cannot be altered
+      immutable: true,
     },
-
-    // -----------------------------------------------------------------------
-    // 3. IMMUTABLE ATTRIBUTION LOCK ATTRIBUTES (Enforces 1 Merchant = 1 Referral)
-    // -----------------------------------------------------------------------
     attributionLocked: {
       type: Boolean,
       default: false,
-      immutable: true, // Lock: Freeze flag locked permanently upon document creation
+      immutable: true,
     },
     attributionDate: {
       type: Date,
       default: null,
-      immutable: true, // Lock: Timestamp of attribution lock is frozen
+      immutable: true,
     },
-
-    // -----------------------------------------------------------------------
-    // 4. ACCESS CONTROL & ACCOUNT STATUS MANAGEMENT
-    // -----------------------------------------------------------------------
     role: {
       type: String,
-      enum: ["user", "admin"],
-      default: "user",
+      enum: ['user', 'admin'],
+      default: 'user',
     },
     status: {
       type: String,
-      enum: ["approved", "suspended"],
-      default: "approved", 
+      enum: ['approved', 'suspended'],
+      default: 'approved',
     },
-
-    // -----------------------------------------------------------------------
-    // 5. SECURITY & VERIFICATION PIPELINE
-    // -----------------------------------------------------------------------
-    password: { 
-      type: String, 
-      required: false
+    password: {
+      type: String,
+      required: false,
     },
-    isVerified: { 
-      type: Boolean, 
-      default: false 
+    isVerified: {
+      type: Boolean,
+      default: false,
     },
-    verificationToken: { 
-      type: String, 
-      required: false 
+    verificationToken: {
+      type: String,
+      required: false,
     },
-    verificationTokenExpires: { 
-      type: Date, 
-      required: false 
-    }
-  }, 
+    verificationTokenExpires: {
+      type: Date,
+      required: false,
+    },
+  },
   { timestamps: true }
 );
 
-// Prevent cached Mongoose model re-compilation issues during Next.js hot-reloads
 if (mongoose.models && mongoose.models.Business) {
   delete mongoose.models.Business;
 }
 
-export default mongoose.models.Business || mongoose.model<IBusiness>("Business", BusinessSchema);
+export default mongoose.models.Business || mongoose.model<IBusiness>('Business', BusinessSchema);
