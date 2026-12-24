@@ -6,12 +6,6 @@ import Subscription from '../../../models/Subscription';
 
 export async function GET(req: Request) {
   try {
-    // =========================================================================
-    // 🧪 SENTRY SERVER-SIDE SIMULATION TRIGGER
-    // Comment out or completely remove this line once your dashboard test registers!
-    // =========================================================================
-    throw new Error("MongoDB Connection Timeout during daily subscription scan");
-
     await dbConnect();
 
     // 🔒 1. SECURITY FIX: Validate Secret CRON Authorization Token
@@ -34,6 +28,7 @@ export async function GET(req: Request) {
     // ==========================================
     const expiringSoon = await Subscription.find({
       status: 'active',
+      userEmail: { $exists: true, $ne: '' },
       expiryDate: { 
         $gte: new Date(threeDaysFromNow.setHours(0,0,0,0)), 
         $lte: new Date(threeDaysFromNow.setHours(23,59,59,999)) 
@@ -42,16 +37,19 @@ export async function GET(req: Request) {
     });
 
     for (const sub of expiringSoon) {
-      const planIdStr = sub.planId._id ? sub.planId._id.toString() : sub.planId.toString();
+      const planIdStr = sub.planId?._id ? sub.planId._id.toString() : sub.planId?.toString();
       const renewalLink = `${baseUrl}/checkout/${planIdStr}`;
 
       try {
-        await resend.emails.send({
+        const sendResult = await resend.emails.send({
           from: 'Paynexa <onboarding@resend.dev>',
           to: sub.userEmail,
           subject: 'Notice: Your Paynexa Subscription Expires in 3 Days',
           html: generateEmailTemplate("Subscription Expiring Soon", `Your subscription will expire on <strong>${new Date(sub.expiryDate).toLocaleDateString()}</strong>. Renew now to avoid any disruptions.`, renewalLink, sub.userAddress)
         });
+        if (sendResult?.error) {
+          console.error(`❌ Resend warning error for ${sub.userAddress}:`, sendResult.error);
+        }
         
         sub.reminderSent = true;
         await sub.save();
@@ -77,16 +75,21 @@ export async function GET(req: Request) {
     const processed = [];
 
     for (const sub of expiredSubscriptions) {
-      const planIdStr = sub.planId._id ? sub.planId._id.toString() : sub.planId.toString();
+      const planIdStr = sub.planId?._id ? sub.planId._id.toString() : sub.planId?.toString();
       const renewalLink = `${baseUrl}/checkout/${planIdStr}`;
 
       try {
-        await resend.emails.send({
-          from: 'Paynexa <onboarding@resend.dev>',
-          to: sub.userEmail,
-          subject: 'Action Required: Your Infrastructure Access has Expired',
-          html: generateEmailTemplate("Access Paused", `The subscription for wallet expired on <strong>${new Date(sub.expiryDate).toLocaleDateString()}</strong>. Please renew your plan using the button below to prevent data loss.`, renewalLink, sub.userAddress)
-        });
+        if (sub.userEmail) {
+          const sendResult = await resend.emails.send({
+            from: 'Paynexa <onboarding@resend.dev>',
+            to: sub.userEmail,
+            subject: 'Action Required: Your Infrastructure Access has Expired',
+            html: generateEmailTemplate("Access Paused", `The subscription for wallet expired on <strong>${new Date(sub.expiryDate).toLocaleDateString()}</strong>. Please renew your plan using the button below to prevent data loss.`, renewalLink, sub.userAddress)
+          });
+          if (sendResult?.error) {
+            console.error(`❌ Resend expiration error for ${sub.userAddress}:`, sendResult.error);
+          }
+        }
 
         sub.status = 'expired';
         await sub.save();
@@ -111,14 +114,25 @@ export async function GET(req: Request) {
     });
 
   } catch (error: any) {
-    console.error("CRON ERROR ENGINE:", error.message);
+    const uri = process.env.MONGODB_URI;
+    const details = {
+      name: error?.name,
+      message: error?.message,
+      code: error?.code,
+      cause: error?.cause,
+      hasMongoUri: Boolean(uri),
+      uriPrefix: uri ? uri.slice(0, 14) : null,
+      stack: error?.stack,
+    };
+
+    console.error("CRON ERROR ENGINE:", details);
     
     // 🛡️ Captures global route level crashes (e.g. initial DB connect failure, faulty authentication checks)
     Sentry.captureException(error, {
       tags: { cron_action: "check-expirations" }
     });
 
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: error?.message, details }, { status: 500 });
   }
 }
 

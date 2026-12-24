@@ -22,6 +22,7 @@ import {
 
 interface PlanItem {
   _id: string
+  id?: string
   title: string
   price: number
   interval: string
@@ -44,6 +45,7 @@ interface CustomerRow {
   transactionHash?: string | null
   planId?: {
     _id?: string
+    id?: string
     title?: string
     price?: number
   }
@@ -85,11 +87,13 @@ function KpiCard({
   )
 }
 
-function resolveEffectiveStatus(sub: CustomerRow, nowMs: number): 'active' | 'expired' | 'cancelled' | 'failed' {
+function resolveEffectiveStatus(
+  sub: CustomerRow,
+  nowMs: number
+): 'active' | 'expired' | 'cancelled' | 'failed' {
   if (sub.status === 'failed') return 'failed'
   if (sub.status === 'cancelled') return 'cancelled'
   if (sub.status === 'expired') return 'expired'
-
   const expiryMs = sub.expiryDate ? new Date(sub.expiryDate).getTime() : NaN
   if (sub.status === 'active' && !Number.isNaN(expiryMs) && expiryMs <= nowMs) {
     return 'expired'
@@ -264,6 +268,7 @@ export default function MerchantDashboard() {
         } = supabase.storage.from('avatars').getPublicUrl(customFilename)
         finalImageUrl = publicUrl
       }
+
       const res = await fetch('/api/merchant/update-profile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -438,7 +443,15 @@ export default function MerchantDashboard() {
   const handleExportCsv = () => {
     if (!data.customers.length) return
     const nowMs = Date.now()
-    const headers = ['Email', 'Wallet Address', 'Status', 'Plan', 'Expiry Date', 'Failure Reason', 'Net Amount (USDT)']
+    const headers = [
+      'Email',
+      'Wallet Address',
+      'Status',
+      'Plan',
+      'Expiry Date',
+      'Failure Reason',
+      'Net Amount (USDT)',
+    ]
     const rows = data.customers.map((sub) => {
       const effectiveStatus = resolveEffectiveStatus(sub, nowMs)
       return [
@@ -472,7 +485,6 @@ export default function MerchantDashboard() {
     let inactive = 0
     let failed = 0
     let revenue = 0
-
     for (const sub of data.customers) {
       const effectiveStatus = resolveEffectiveStatus(sub, nowMs)
       if (effectiveStatus === 'active') {
@@ -484,7 +496,6 @@ export default function MerchantDashboard() {
         inactive += 1
       }
     }
-
     return {
       active,
       inactive,
@@ -528,7 +539,6 @@ export default function MerchantDashboard() {
         (statusFilter === 'expired'
           ? effectiveStatus === 'expired' || effectiveStatus === 'cancelled'
           : effectiveStatus === statusFilter)
-
       const q = customerSearch.trim().toLowerCase()
       const matchesSearch =
         !q ||
@@ -539,6 +549,17 @@ export default function MerchantDashboard() {
       return matchesStatus && matchesSearch
     })
   }, [data.customers, customerSearch, statusFilter])
+
+  const filteredCustomerCount = useMemo(() => {
+    const nowMs = Date.now()
+    return filteredCustomers.reduce((total, sub) => {
+      const effectiveStatus = resolveEffectiveStatus(sub, nowMs)
+      if (effectiveStatus === 'failed') {
+        return total + Math.max(1, Number(sub.attemptCount || 1))
+      }
+      return total + 1
+    }, 0)
+  }, [filteredCustomers])
 
   if (status === 'loading' || (status === 'authenticated' && loading)) {
     return (
@@ -553,6 +574,7 @@ export default function MerchantDashboard() {
 
   const getInitial = () =>
     session.user?.name ? session.user.name.charAt(0).toUpperCase() : 'M'
+
   const totalSubs = computedStats.active + computedStats.inactive + computedStats.failed
 
   return (
@@ -806,7 +828,7 @@ export default function MerchantDashboard() {
                     />
                     <Tooltip
                       formatter={(val: any, _name: any, props: any) => [
-                        `$${Number(val).toFixed(2)} USDT (${props?.payload?.subs ?? 0} subs)`,
+                        `${Number(val).toFixed(2)} USDT (${props?.payload?.subs ?? 0} subs)`,
                         'Net Volume',
                       ]}
                       contentStyle={{
@@ -920,7 +942,7 @@ export default function MerchantDashboard() {
                 Recent Customers
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                {filteredCustomers.length} matching records
+                {filteredCustomerCount} matching records
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
@@ -986,8 +1008,8 @@ export default function MerchantDashboard() {
                               effectiveStatus === 'active'
                                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                 : effectiveStatus === 'failed'
-                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
                             }`}
                           >
                             {effectiveStatus}
@@ -999,7 +1021,7 @@ export default function MerchantDashboard() {
                           )}
                         </td>
                         <td className="py-4 px-6 text-right font-extrabold text-slate-900">
-                          ${(Number(sub.planId?.price || 0) * 0.985).toFixed(2)} USDT
+                          {(Number(sub.planId?.price || 0) * 0.985).toFixed(2)} USDT
                         </td>
                       </tr>
                     )
