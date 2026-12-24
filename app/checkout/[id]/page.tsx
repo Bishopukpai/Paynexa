@@ -190,6 +190,7 @@ export default function CheckoutPage() {
     }
 
     setErrorMessage(null)
+    let failedTxHash: string | undefined
 
     try {
       // Phase 1: Chain Switch Protection with detailed error surfacing
@@ -229,18 +230,35 @@ export default function CheckoutPage() {
           amount,
         ],
       })
+      failedTxHash = livePaymentHash
 
       // Phase 4: Sync to DB using the payment hash
       await activateSubscription(livePaymentHash)
     } catch (err: any) {
       console.error('Payment failure:', err)
       setCheckoutStep('idle')
-      setErrorMessage(
+      const reason =
         err?.shortMessage ||
-          err?.cause?.shortMessage ||
-          err?.message ||
-          'Transaction rejected or canceled.'
-      )
+        err?.cause?.shortMessage ||
+        err?.message ||
+        'Transaction rejected or canceled.'
+      setErrorMessage(reason)
+
+      // Best-effort failed payment attempt recording (never blocks or masks the UI error)
+      fetch('/api/subscriptions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userAddress,
+          userEmail: email,
+          planId: id,
+          transactionHash: failedTxHash,
+          currency: 'USDT',
+          mode: activeMode,
+          status: 'failed',
+          failureReason: reason,
+        }),
+      }).catch(() => {})
     }
   }
 
@@ -419,7 +437,7 @@ export default function CheckoutPage() {
             <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  1. Connect Wallet
+1. Connect Wallet
                 </label>
                 {isConnected && formattedBalance !== null && (
                   <span className="text-xs font-semibold text-slate-600">
@@ -456,7 +474,7 @@ export default function CheckoutPage() {
                 htmlFor="checkout-email"
                 className="block text-xs font-bold uppercase tracking-wider text-slate-500"
               >
-                2. Email for Receipt & Notifications
+2. Email for Receipt & Notifications
               </label>
               <input
                 id="checkout-email"
