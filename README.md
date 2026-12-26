@@ -35,35 +35,33 @@ Full-stack, self-hosted Web3 subscription payment infrastructure on **Base**. Ac
 ```mermaid
 flowchart LR
     %% Users
-    Merchant["Merchant\n(Dashboard / REST API)"]
-    Customer["Customer\n(Checkout Page / QR)"]
+    Merchant["Merchant<br/>(Dashboard & REST API)"]
+    Customer["Customer<br/>(Checkout Page & QR)"]
 
     %% Smart Contract & Wallets
-    Contract["PaynexaGateway.sol\n(Base Network)"]
-    Wallets["Merchant Wallet\n+ Platform Wallet (FEE_PERCENT)"]
+    Contract["PaynexaGateway.sol<br/>(Base Network)"]
+    Wallets["Merchant Wallet<br/>+ Platform Wallet (1.5% Fee)"]
 
     %% Backend & Data
-    API["Next.js Backend API\n(/api/plans & /api/subscriptions)"]
+    API["Next.js Backend API<br/>(/api/plans & /api/subscriptions)"]
     DB[("MongoDB & Supabase")]
-    Cron["Recurring Billing\n& Reminder Worker"]
+    Cron["Recurring Billing<br/>& Reminder Worker"]
 
     %% Outputs
-    Alerts["Nodemailer SMTP &\nMerchant Webhooks"]
+    Alerts["Nodemailer SMTP &<br/>Merchant Webhooks"]
 
     %% Flow
-    Merchant -->|"1. Sign in (Privy/NextAuth/SIWE)\n& create USDT plan / link"| API
-    API <-->|"Save plans, logos\n& subscriber state"| DB
+    Merchant -->|"1. Sign in & create USDT plan or link"| API
+    API <-->|"Save plans, logos & subscriber state"| DB
 
-    Customer -->|"2. Approve USDT &\ncall payMerchant()"| Contract
-    Contract -->|"3. Instant split payout\n& emit PaymentProcessed"| Wallets
+    Customer -->|"2. Approve USDT & call payMerchant()"| Contract
+    Contract -->|"3. Instant split payout & emit event"| Wallets
     Customer -->|"4. Submit txHash"| API
 
-    Cron <-->|"5. Check expiring &\nexpired subscriptions"| DB
-    Cron -->|"6. Send renewal reminders\n& webhook updates"| Alerts
-    API -->|"Verify on-chain tx &\ntrigger payment webhook"| Alerts
+    Cron <-->|"5. Check expiring & expired plans"| DB
+    Cron -->|"6. Send reminders & webhook updates"| Alerts
+    API -->|"Verify on-chain tx & trigger webhook"| Alerts
 ```
-
----
 
 ## 🌐 Supported Networks & Tokens
 
@@ -147,7 +145,7 @@ cp .env.example .env
 
 ### 1. Clone & Install Dependencies
 ```bash
-git clone https://github.com
+git clone https://github.com/Bishopukpai/Paynexa.git
 cd Paynexa
 npm install
 ```
@@ -159,7 +157,21 @@ cp .env.example .env
 Fill in all required keys in `.env` using the configuration guide above.
 
 ### 3. Deploy Your Own Gateway Contract
-Deploy `PaynexaGateway.sol` with your `NEXT_PUBLIC_PLATFORM_FEE_ADDRESS` and `FEE_PERCENT`, then paste your new contract address into `constants/contracts.ts`:
+In your separate smart contract project:
+1. Create a `.env` file in the root of the smart contract project and add your deployer private key, platform fee wallet address (which receives the `1.5%` protocol fee), and Alchemy Base RPC endpoints:
+```env
+PRIVATE_KEY=
+PLATFORM_FEE_ADDRESS=
+
+# Alchemy App JSON-RPC Transport Endpoints
+ALCHEMY_BASE_SEPOLIA_URL=
+ALCHEMY_BASE_MAINNET_URL=
+```
+2. Run the Hardhat deploy script—it reads `PLATFORM_FEE_ADDRESS`, deploys `PaynexaGateway.sol`, **and** automatically calls `setSupportedToken(tokenAddress, true)` to whitelist USDC/USDT on the target network so payments work immediately:
+   ```bash
+   npx hardhat run scripts/deploy.ts --network baseSepolia
+   ```
+3. Paste your new deployed contract address into `constants/contracts.ts`:
 ```ts
 export const TESTNET_CONFIG: NetworkConfig = {
   CHAIN_ID: 84532,
@@ -169,6 +181,7 @@ export const TESTNET_CONFIG: NetworkConfig = {
 };
 ```
 
+
 ### 4. Start the Development Server
 ```bash
 npm run dev
@@ -176,12 +189,31 @@ npm run dev
 Open `http://localhost:3000`, sign in with your wallet or Privy, and create your first USDT subscription plan.
 
 ### 5. Trigger / Schedule the Billing Cron
-For local testing, trigger your recurring billing & email reminder job using your `CRON_SECRET_KEY`:
+
+Your `/api/cron` endpoint checks for expiring/expired subscriptions, sends automated email reminders via Nodemailer, and fires merchant webhooks. It is protected by `CRON_SECRET_KEY` so unauthorized users cannot trigger it.
+
+#### Option A: Local Development (Manual Trigger)
+While developing locally, run the `curl` command below in a second terminal window (with your dev server running on port `3000`):
+
 ```bash
 curl -X GET http://localhost:3000/api/cron \
   -H "Authorization: Bearer YOUR_CRON_SECRET_KEY"
 ```
-In production, schedule this endpoint to run daily (via Vercel Cron, Netlify Scheduled Functions, or GitHub Actions).
+*Replace `YOUR_CRON_SECRET_KEY` with the exact value from your `.env` file.*
+
+#### Option B: Production (Automated Daily Schedule via cron-job.org)
+Once your app is deployed to a public HTTPS domain (e.g., `https://yourdomain.com`), set up a free automated job on **[cron-job.org](https://cron-job.org)**:
+
+1. Create a free account on [cron-job.org](https://cron-job.org) and click **Create cronjob**.
+2. **Title:** `Paynexa Daily Billing & Reminders`
+3. **URL:** `https://yourdomain.com`
+4. **Execution schedule:** Select **Every day** at `00:00` UTC (or hourly if testing short billing cycles).
+5. Open the **Advanced** tab and add a custom request header:
+   - **Key:** `Authorization`
+   - **Value:** `Bearer YOUR_CRON_SECRET_KEY`
+6. Set **Request method** to `GET` and click **Create**.
+
+*(Alternative: If deploying on Vercel Pro, you can also trigger `/api/cron` using Vercel Cron Jobs or a daily GitHub Actions workflow with the same `Authorization: Bearer` header.)*
 
 ---
 
